@@ -504,3 +504,4 @@ execute:frappe.db.set_single_value("Stock Settings", "use_inline_serial_batch_ed
 erpnext.patches.v16_0.create_quality_control_release_stock_entry_type
 erpnext.patches.v16_0.create_quality_warehouse_type
 erpnext.patches.v16_0.replace_is_rejected_warehouse_with_warehouse_type
+erpnext.patches.v16_0.rename_quality_inspection_item_serial_no
