@@ -503,3 +503,4 @@ erpnext.patches.v16_0.enable_book_stock_expense_gl_entries
 execute:frappe.db.set_single_value("Stock Settings", "use_inline_serial_batch_editor", 0)
 erpnext.patches.v16_0.create_quality_control_release_stock_entry_type
 erpnext.patches.v16_0.create_quality_warehouse_type
+erpnext.patches.v16_0.replace_is_rejected_warehouse_with_warehouse_type
