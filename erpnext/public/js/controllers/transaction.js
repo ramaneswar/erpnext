@@ -29,6 +29,90 @@ erpnext.stock.row_requires_quality_inspection = (purpose, row) => {
 	return false;
 };
 
+// This breakup is DESK-RENDER-ONLY: the field is a virtual read-only Text Editor.
+erpnext.item_tax_breakup = {
+	compute_breakup: function (item_wise_tax_details, taxes, cdn, conversion_rate) {
+		if (!(item_wise_tax_details || []).length) return [];
+
+		conversion_rate = flt(conversion_rate) || 1;
+
+		const tax_map = {};
+		(taxes || []).forEach((t) => (tax_map[t.name] = t));
+
+		// Grouped by tax account, not description, so distinct accounts sharing a description
+		// stay separate.
+		const account_wise_breakup = {};
+		for (const d of item_wise_tax_details) {
+			if (d.item_row !== cdn) continue;
+
+			const tax = tax_map[d.tax_row];
+			if (!tax || tax.category === "Valuation") continue;
+
+			let row = account_wise_breakup[tax.account_head];
+			if (!row) {
+				row = { description: tax.description, rate: flt(d.rate), amount: 0 };
+				account_wise_breakup[tax.account_head] = row;
+			}
+			const prec = precision("tax_amount", tax);
+			row.amount += flt(flt(d.amount, prec) / conversion_rate, prec);
+		}
+
+		return Object.values(account_wise_breakup);
+	},
+
+	get_breakup: function (frm, cdn) {
+		const doc = frm && frm.doc;
+		if (!doc) return [];
+
+		return erpnext.item_tax_breakup.compute_breakup(
+			doc.item_wise_tax_details,
+			doc.taxes,
+			cdn,
+			doc.conversion_rate
+		);
+	},
+
+	get_template: function (breakup, currency) {
+		if (!breakup || !breakup.length) return "";
+
+		const rows = breakup
+			.map(
+				(row) => `<tr>
+					<td>${frappe.utils.escape_html(row.description || "")}</td>
+					<td class="text-right">${row.rate}%</td>
+					<td class="text-right">${format_currency(row.amount, currency)}</td>
+				</tr>`
+			)
+			.join("");
+
+		return `<div class="tax-break-up" style="overflow-x: auto;">
+			<table class="table table-bordered table-hover">
+				<thead>
+					<tr>
+						<th class="text-left">${__("Tax")}</th>
+						<th class="text-right">${__("Rate")}</th>
+						<th class="text-right">${__("Amount")}</th>
+					</tr>
+				</thead>
+				<tbody>${rows}</tbody>
+			</table>
+		</div>`;
+	},
+
+	render_row: function (frm, cdt, cdn) {
+		if (!frm || !frm.doc || !locals[cdt] || !locals[cdt][cdn]) return;
+
+		// item_wise_tax_details is stale/absent while new or dirty, so render only when saved & clean.
+		let html = "";
+		if (!frm.is_new() && !frm.is_dirty() && (frm.doc.item_wise_tax_details || []).length) {
+			const breakup = erpnext.item_tax_breakup.get_breakup(frm, cdn);
+			html = erpnext.item_tax_breakup.get_template(breakup, frm.doc.currency);
+		}
+		// skip_dirty_trigger=true: a view-only field must never mark the form dirty.
+		frappe.model.set_value(cdt, cdn, "item_tax_breakup", html, null, true);
+	},
+};
+
 erpnext.TransactionController = class TransactionController extends erpnext.taxes_and_totals {
 	setup() {
 		super.setup();
@@ -188,6 +272,11 @@ erpnext.TransactionController = class TransactionController extends erpnext.taxe
 		});
 
 		frappe.ui.form.on(this.frm.doctype + " Item", {
+			form_render: function (frm, cdt, cdn) {
+				// fires only when an item row's detail form is opened (row expand)
+				erpnext.item_tax_breakup.render_row(frm, cdt, cdn);
+			},
+
 			items_add: function (frm, cdt, cdn) {
 				var item = frappe.get_doc(cdt, cdn);
 				if (!item.warehouse && frm.doc.set_warehouse) {
