@@ -584,8 +584,26 @@ class PaymentRequest(Document):
 
 		return payment_entry
 
+	@frappe.whitelist(methods=["POST"])
+	def resend_payment_email(self):
+		if not (
+			self.docstatus == 1
+			and self.payment_request_type == "Inward"
+			and self.payment_channel != "Phone"
+			and self.status not in ["Initiated", "Paid"]
+		):
+			frappe.throw(_("Payment Link couldn't be sent."))
+		if self.flags.sending_email:
+			frappe.msgprint(
+				_("Email sending in progress — please wait until it completes."),
+				alert=True,
+				indicator="yellow",
+			)
+		self.send_email()
+
 	def send_email(self):
 		"""send email with payment link"""
+		self.flags.sending_email = True
 		email_args = {
 			"recipients": self.email_to,
 			"sender": None,
@@ -609,6 +627,7 @@ class PaymentRequest(Document):
 			enqueue_after_commit=True,
 			**email_args,
 		)
+		self.flags.sending_email = False
 
 	def get_message(self):
 		"""return message with payment gateway link"""
@@ -1107,11 +1126,6 @@ def get_print_format_list(ref_doctype: str):
 	)
 
 	return {"print_format": print_format_list}
-
-
-@frappe.whitelist()
-def resend_payment_email(docname: str):
-	return frappe.get_doc("Payment Request", docname).send_email()
 
 
 @frappe.whitelist()
