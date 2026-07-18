@@ -43,6 +43,7 @@
   "validate_material_transfer_warehouses",
   "quality_inspection_section",
   "pending_quality_inspection_reminder_days",
+  "column_break_vhic",
   "disable_automatic_quality_control_release",
   "serial_and_batch_item_settings_tab",
   "enable_serial_and_batch_no_for_item",
@@ -592,6 +593,10 @@
    "fieldname": "disable_automatic_quality_control_release",
    "fieldtype": "Check",
    "label": "Disable Automatic Quality Control Release"
+  },
+  {
+   "fieldname": "column_break_vhic",
+   "fieldtype": "Column Break"
   }
  ],
  "icon": "icon-cog",
@@ -599,7 +604,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-07-16 17:00:00.000000",
+ "modified": "2026-07-18 12:33:37.164352",
  "modified_by": "Administrator",
  "module": "Stock",
  "name": "Stock Settings",
