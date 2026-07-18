@@ -54,7 +54,7 @@ frappe.ui.form.on("Company", {
 		frm.set_query("default_in_transit_warehouse", function () {
 			return {
 				filters: {
-					warehouse_type: ["in", ["Transit", ""]],
+					warehouse_type: "Transit",
 					is_group: 0,
 					company: frm.doc.company_name,
 				},
