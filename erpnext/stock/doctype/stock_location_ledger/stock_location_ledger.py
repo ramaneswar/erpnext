@@ -92,5 +92,7 @@ def get_location_entries(row):
 		.where(condition)
 		.orderby(table.posting_datetime, order=Order.asc)
 		.orderby(table.creation, order=Order.asc)
+		.orderby(table.idx, order=Order.asc)
+		.orderby(table.name, order=Order.asc)
 		.run(as_dict=True)
 	)
