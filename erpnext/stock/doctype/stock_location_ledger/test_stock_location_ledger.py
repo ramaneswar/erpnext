@@ -6,13 +6,14 @@ import frappe
 from erpnext.stock.doctype.item.test_item import make_item
 from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
 	cancel_stock_location_ledgers,
+	repost_location_balance,
 	submit_stock_location_ledgers,
 )
 from erpnext.tests.utils import ERPNextTestSuite
 
 
 class TestStockLocationLedger(ERPNextTestSuite):
-	def make_draft_ledger(self, voucher_no, qty=1):
+	def make_draft_ledger(self, voucher_no, qty=1, batch_no=None, posting_datetime=None):
 		doc = frappe.get_doc(
 			{
 				"doctype": "Stock Location Ledger",
@@ -20,12 +21,15 @@ class TestStockLocationLedger(ERPNextTestSuite):
 				"warehouse": "_Test Warehouse - _TC",
 				"company": "_Test Company",
 				"qty": qty,
+				"batch_no": batch_no,
+				"is_outward": 1 if qty < 0 else 0,
 				"voucher_type": "Stock Entry",
 				"voucher_no": voucher_no,
 				"voucher_detail_no": frappe.generate_hash(length=10),
-				"posting_datetime": frappe.utils.now(),
+				"posting_datetime": posting_datetime or frappe.utils.now(),
 			}
 		)
+		doc.flags.ignore_links = True
 		doc.insert(ignore_permissions=True)
 		return doc
 
@@ -61,3 +65,55 @@ class TestStockLocationLedger(ERPNextTestSuite):
 
 		self.assertEqual(frappe.db.get_value("Stock Location Ledger", row_a.name, "docstatus"), 1)
 		self.assertEqual(frappe.db.get_value("Stock Location Ledger", row_b.name, "docstatus"), 0)
+
+	def qty_after(self, name):
+		return frappe.db.get_value("Stock Location Ledger", name, "qty_after_transaction")
+
+	def test_running_balance_maintained_in_posting_order(self):
+		batch = frappe.generate_hash(length=10)
+		r1 = self.make_draft_ledger(frappe.generate_hash(length=10), qty=10, batch_no=batch)
+		r2 = self.make_draft_ledger(frappe.generate_hash(length=10), qty=-4, batch_no=batch)
+		r3 = self.make_draft_ledger(frappe.generate_hash(length=10), qty=6, batch_no=batch)
+
+		repost_location_balance(
+			{"item_code": self.item, "warehouse": "_Test Warehouse - _TC", "batch_no": batch}
+		)
+
+		self.assertEqual(self.qty_after(r1.name), 10)
+		self.assertEqual(self.qty_after(r2.name), 6)
+		self.assertEqual(self.qty_after(r3.name), 12)
+
+	def test_backdated_entry_recomputes_following_balances(self):
+		batch = frappe.generate_hash(length=10)
+		later = self.make_draft_ledger(
+			frappe.generate_hash(length=10), qty=10, batch_no=batch, posting_datetime="2026-07-10 10:00:00"
+		)
+		repost_location_balance(
+			{"item_code": self.item, "warehouse": "_Test Warehouse - _TC", "batch_no": batch}
+		)
+		self.assertEqual(self.qty_after(later.name), 10)
+
+		# insert an entry dated BEFORE the existing one
+		earlier = self.make_draft_ledger(
+			frappe.generate_hash(length=10), qty=3, batch_no=batch, posting_datetime="2026-07-05 10:00:00"
+		)
+		repost_location_balance(
+			{"item_code": self.item, "warehouse": "_Test Warehouse - _TC", "batch_no": batch}
+		)
+
+		self.assertEqual(self.qty_after(earlier.name), 3)
+		self.assertEqual(self.qty_after(later.name), 13)
+
+	def test_balance_isolated_per_batch(self):
+		batch_a = frappe.generate_hash(length=10)
+		batch_b = frappe.generate_hash(length=10)
+		a = self.make_draft_ledger(frappe.generate_hash(length=10), qty=7, batch_no=batch_a)
+		b = self.make_draft_ledger(frappe.generate_hash(length=10), qty=5, batch_no=batch_b)
+
+		for batch in (batch_a, batch_b):
+			repost_location_balance(
+				{"item_code": self.item, "warehouse": "_Test Warehouse - _TC", "batch_no": batch}
+			)
+
+		self.assertEqual(self.qty_after(a.name), 7)
+		self.assertEqual(self.qty_after(b.name), 5)
