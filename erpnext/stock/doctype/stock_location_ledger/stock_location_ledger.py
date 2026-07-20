@@ -4,13 +4,153 @@
 import frappe
 from frappe.model.document import Document
 from frappe.query_builder import Order
-from frappe.utils import flt
+from frappe.utils import cint, flt, now
 
 LOCATION_KEY_FIELDS = ("item_code", "warehouse", "serial_no", "batch_no")
+
+SLL_INSERT_FIELDS = (
+	"name",
+	"creation",
+	"modified",
+	"modified_by",
+	"owner",
+	"docstatus",
+	"idx",
+	"item_code",
+	"serial_no",
+	"batch_no",
+	"warehouse",
+	"company",
+	"qty",
+	"incoming_rate",
+	"outgoing_rate",
+	"stock_value_difference",
+	"is_outward",
+	"stock_queue",
+	"voucher_type",
+	"voucher_no",
+	"voucher_detail_no",
+	"posting_datetime",
+	"type_of_transaction",
+	"is_cancelled",
+)
 
 
 class StockLocationLedger(Document):
 	pass
+
+
+def make_stock_location_ledgers_from_sle(sle):
+	"""Additively mirror a Stock Ledger Entry's serial/batch detail into Stock Location
+	Ledger rows. Transitional: runs alongside Serial and Batch Bundle until the readers
+	are repointed, so the new ledger is populated for every serial/batch movement.
+	"""
+	if cint(sle.get("is_cancelled")):
+		cancel_stock_location_ledgers(sle.get("voucher_type"), sle.get("voucher_no"))
+		return
+
+	entries = get_serial_batch_details(sle)
+	if not entries:
+		return
+
+	values = [build_location_values(sle, entry) for entry in entries]
+	frappe.db.bulk_insert("Stock Location Ledger", list(SLL_INSERT_FIELDS), values, ignore_duplicates=True)
+
+	keys = {
+		(sle.get("item_code"), sle.get("warehouse"), e.get("serial_no"), e.get("batch_no")) for e in entries
+	}
+	for item_code, warehouse, serial_no, batch_no in keys:
+		repost_location_balance(
+			{"item_code": item_code, "warehouse": warehouse, "serial_no": serial_no, "batch_no": batch_no}
+		)
+
+
+def get_serial_batch_details(sle):
+	if sle.get("serial_and_batch_bundle"):
+		return get_bundle_entry_details(sle.get("serial_and_batch_bundle"))
+
+	if sle.get("batch_no") or sle.get("serial_no"):
+		return [
+			frappe._dict(
+				{
+					"serial_no": sle.get("serial_no"),
+					"batch_no": sle.get("batch_no"),
+					"qty": flt(sle.get("actual_qty")),
+					"incoming_rate": flt(sle.get("incoming_rate")),
+					"outgoing_rate": flt(sle.get("outgoing_rate")),
+					"stock_value_difference": flt(sle.get("stock_value_difference")),
+					"is_outward": 1 if flt(sle.get("actual_qty")) < 0 else 0,
+					"stock_queue": None,
+					"type_of_transaction": None,
+					"idx": 1,
+				}
+			)
+		]
+
+	return []
+
+
+def get_bundle_entry_details(bundle):
+	table = frappe.qb.DocType("Serial and Batch Entry")
+	return (
+		frappe.qb.from_(table)
+		.select(
+			table.name,
+			table.idx,
+			table.serial_no,
+			table.batch_no,
+			table.qty,
+			table.incoming_rate,
+			table.outgoing_rate,
+			table.stock_value_difference,
+			table.is_outward,
+			table.stock_queue,
+			table.type_of_transaction,
+		)
+		.where(table.parent == bundle)
+		.run(as_dict=True)
+	)
+
+
+def build_location_values(sle, entry):
+	from erpnext.stock.utils import get_combine_datetime
+
+	timestamp = now()
+	posting_datetime = sle.get("posting_datetime") or get_combine_datetime(
+		sle.get("posting_date"), sle.get("posting_time")
+	)
+	name = entry.get("name") or frappe.generate_hash(
+		f"{sle.get('voucher_no')}{sle.get('voucher_detail_no')}{entry.get('serial_no')}"
+		f"{entry.get('batch_no')}{sle.get('warehouse')}",
+		10,
+	)
+
+	return (
+		name,
+		timestamp,
+		timestamp,
+		frappe.session.user,
+		frappe.session.user,
+		1,
+		entry.get("idx") or 1,
+		sle.get("item_code"),
+		entry.get("serial_no"),
+		entry.get("batch_no"),
+		sle.get("warehouse"),
+		sle.get("company"),
+		flt(entry.get("qty")),
+		flt(entry.get("incoming_rate")),
+		flt(entry.get("outgoing_rate")),
+		flt(entry.get("stock_value_difference")),
+		cint(entry.get("is_outward")),
+		entry.get("stock_queue"),
+		sle.get("voucher_type"),
+		sle.get("voucher_no"),
+		sle.get("voucher_detail_no"),
+		posting_datetime,
+		entry.get("type_of_transaction"),
+		cint(sle.get("is_cancelled")),
+	)
 
 
 def submit_stock_location_ledgers(voucher_type, voucher_no):

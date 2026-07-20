@@ -117,3 +117,34 @@ class TestStockLocationLedger(ERPNextTestSuite):
 
 		self.assertEqual(self.qty_after(a.name), 7)
 		self.assertEqual(self.qty_after(b.name), 5)
+
+	def test_ledger_created_from_stock_ledger_entry(self):
+		from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
+
+		batch_item = make_item(
+			properties={
+				"is_stock_item": 1,
+				"has_batch_no": 1,
+				"create_new_batch": 1,
+				"batch_number_series": "SLL-BCH-.####",
+				"valuation_rate": 100,
+			}
+		).name
+
+		se = make_stock_entry(item_code=batch_item, target="_Test Warehouse - _TC", qty=8, basic_rate=100)
+
+		rows = frappe.get_all(
+			"Stock Location Ledger",
+			filters={"voucher_no": se.name, "is_cancelled": 0},
+			fields=["batch_no", "qty", "qty_after_transaction", "docstatus", "warehouse"],
+		)
+		self.assertTrue(rows)
+		self.assertEqual(sum(r.qty for r in rows), 8)
+		self.assertEqual(rows[0].docstatus, 1)
+		self.assertEqual(rows[0].qty_after_transaction, 8)
+
+		se.cancel()
+		cancelled = frappe.db.count(
+			"Stock Location Ledger", {"voucher_no": se.name, "is_cancelled": 1, "docstatus": 2}
+		)
+		self.assertTrue(cancelled)
