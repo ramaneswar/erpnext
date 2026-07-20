@@ -70,6 +70,7 @@ def get_serial_batch_details(sle):
 		return get_bundle_entry_details(sle.get("serial_and_batch_bundle"))
 
 	if sle.get("batch_no") or sle.get("serial_no"):
+		is_outward = 1 if flt(sle.get("actual_qty")) < 0 else 0
 		return [
 			frappe._dict(
 				{
@@ -79,9 +80,10 @@ def get_serial_batch_details(sle):
 					"incoming_rate": flt(sle.get("incoming_rate")),
 					"outgoing_rate": flt(sle.get("outgoing_rate")),
 					"stock_value_difference": flt(sle.get("stock_value_difference")),
-					"is_outward": 1 if flt(sle.get("actual_qty")) < 0 else 0,
+					"is_outward": is_outward,
 					"stock_queue": None,
-					"type_of_transaction": None,
+					"type_of_transaction": "Outward" if is_outward else "Inward",
+					"creation": sle.get("creation"),
 					"idx": 1,
 				}
 			)
@@ -97,6 +99,7 @@ def get_bundle_entry_details(bundle):
 		.select(
 			table.name,
 			table.idx,
+			table.creation,
 			table.serial_no,
 			table.batch_no,
 			table.qty,
@@ -116,6 +119,7 @@ def build_location_values(sle, entry):
 	from erpnext.stock.utils import get_combine_datetime
 
 	timestamp = now()
+	creation = entry.get("creation") or timestamp
 	posting_datetime = sle.get("posting_datetime") or get_combine_datetime(
 		sle.get("posting_date"), sle.get("posting_time")
 	)
@@ -127,7 +131,7 @@ def build_location_values(sle, entry):
 
 	return (
 		name,
-		timestamp,
+		creation,
 		timestamp,
 		frappe.session.user,
 		frappe.session.user,

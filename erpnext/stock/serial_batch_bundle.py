@@ -671,7 +671,7 @@ class SerialNoValuation(DeprecatedSerialNoValuation):
 			self.calculate_stock_value_from_deprecarated_ledgers()
 
 	def get_serial_no_wise_incoming_rate(self, serial_nos):
-		bundle_child = frappe.qb.DocType("Serial and Batch Entry")
+		bundle_child = frappe.qb.DocType("Stock Location Ledger")
 
 		def get_latest_based_on_posting_datetime():
 			# Get latest inward record based on posting datetime for each serial no
@@ -845,11 +845,11 @@ class BatchNoValuation(DeprecatedBatchNoValuation):
 			self.set_stock_value_difference()
 
 	def get_batch_stock_before_date(self) -> list[dict]:
-		# Get batch wise stock value difference from Serial and Batch Bundle considering time condition
+		# Get batch wise stock value difference from Stock Location Ledger considering time condition
 		if not self.batchwise_valuation_batches:
 			return []
 
-		child = frappe.qb.DocType("Serial and Batch Entry")
+		child = frappe.qb.DocType("Stock Location Ledger")
 
 		timestamp_condition = ""
 		if self.sle.posting_datetime:
