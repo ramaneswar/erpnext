@@ -65,6 +65,47 @@ def make_stock_location_ledgers_from_sle(sle):
 		)
 
 
+def get_voucher_entries(voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, fields=None):
+	table = frappe.qb.DocType("Stock Location Ledger")
+	query = (
+		frappe.qb.from_(table)
+		.where(
+			(table.voucher_type == voucher_type)
+			& (table.voucher_no == voucher_no)
+			& (table.is_cancelled == 0)
+			& (table.docstatus < 2)
+		)
+		.orderby(table.idx, order=Order.asc)
+	)
+
+	if voucher_detail_no:
+		query = query.where(table.voucher_detail_no == voucher_detail_no)
+	if warehouse:
+		query = query.where(table.warehouse == warehouse)
+
+	for field in fields or ["name"]:
+		query = query.select(table[field])
+
+	return query.run(as_dict=True)
+
+
+def get_serial_nos_for_voucher(voucher_type, voucher_no, voucher_detail_no=None, warehouse=None):
+	rows = get_voucher_entries(voucher_type, voucher_no, voucher_detail_no, warehouse, fields=["serial_no"])
+	return [row.serial_no for row in rows if row.serial_no]
+
+
+def get_batches_for_voucher(voucher_type, voucher_no, voucher_detail_no=None, warehouse=None):
+	rows = get_voucher_entries(
+		voucher_type, voucher_no, voucher_detail_no, warehouse, fields=["batch_no", "qty"]
+	)
+	batches = frappe._dict()
+	for row in rows:
+		if row.batch_no:
+			batches[row.batch_no] = flt(batches.get(row.batch_no)) + flt(row.qty)
+
+	return batches
+
+
 def get_serial_batch_details(sle):
 	if sle.get("serial_and_batch_bundle"):
 		return get_bundle_entry_details(sle.get("serial_and_batch_bundle"))

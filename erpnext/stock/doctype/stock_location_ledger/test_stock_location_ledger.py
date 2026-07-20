@@ -148,3 +148,54 @@ class TestStockLocationLedger(ERPNextTestSuite):
 			"Stock Location Ledger", {"voucher_no": se.name, "is_cancelled": 1, "docstatus": 2}
 		)
 		self.assertTrue(cancelled)
+
+	def test_voucher_reader_matches_bundle_reader_for_batches(self):
+		from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			get_batches_for_voucher,
+		)
+		from erpnext.stock.serial_batch_bundle import get_batches_from_bundle
+
+		batch_item = make_item(
+			properties={
+				"is_stock_item": 1,
+				"has_batch_no": 1,
+				"create_new_batch": 1,
+				"batch_number_series": "SLL-RD-.####",
+				"valuation_rate": 100,
+			}
+		).name
+		se = make_stock_entry(item_code=batch_item, target="_Test Warehouse - _TC", qty=6, basic_rate=100)
+		bundle = se.items[0].serial_and_batch_bundle
+
+		from_bundle = get_batches_from_bundle(bundle)
+		from_ledger = get_batches_for_voucher(se.doctype, se.name, se.items[0].name, "_Test Warehouse - _TC")
+
+		self.assertEqual(dict(from_bundle), dict(from_ledger))
+		self.assertEqual(sum(from_ledger.values()), 6)
+
+	def test_voucher_reader_matches_bundle_reader_for_serials(self):
+		from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			get_serial_nos_for_voucher,
+		)
+		from erpnext.stock.serial_batch_bundle import get_serial_nos
+
+		serial_item = make_item(
+			properties={
+				"is_stock_item": 1,
+				"has_serial_no": 1,
+				"serial_no_series": "SLL-SN-.####",
+				"valuation_rate": 100,
+			}
+		).name
+		se = make_stock_entry(item_code=serial_item, target="_Test Warehouse - _TC", qty=3, basic_rate=100)
+		bundle = se.items[0].serial_and_batch_bundle
+
+		from_bundle = sorted(get_serial_nos(bundle))
+		from_ledger = sorted(
+			get_serial_nos_for_voucher(se.doctype, se.name, se.items[0].name, "_Test Warehouse - _TC")
+		)
+
+		self.assertEqual(from_bundle, from_ledger)
+		self.assertEqual(len(from_ledger), 3)
