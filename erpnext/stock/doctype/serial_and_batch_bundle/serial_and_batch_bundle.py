@@ -1468,6 +1468,13 @@ class SerialandBatchBundle(Document):
 		if not self.voucher_no:
 			frappe.throw(_("Voucher No is mandatory"))
 
+	def on_update(self):
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			make_draft_ledgers_from_bundle,
+		)
+
+		make_draft_ledgers_from_bundle(self)
+
 	def before_submit(self):
 		self.validate_serial_and_batch_data()
 		self.validate_serial_and_batch_no_for_returned()
@@ -1784,9 +1791,12 @@ class SerialandBatchBundle(Document):
 			)
 
 	def on_trash(self):
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import delete_draft_ledgers
+
 		self.validate_voucher_no_docstatus()
 		self.delink_refernce_from_voucher()
 		self.delink_reference_from_batch()
+		delete_draft_ledgers(self.voucher_type, self.voucher_no, self.voucher_detail_no, self.warehouse)
 
 	@frappe.whitelist()
 	def add_serial_batch(self, data: str | dict):

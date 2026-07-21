@@ -46,6 +46,7 @@ def make_stock_location_ledgers_from_sle(sle):
 		return
 
 	if draft_ledgers_exist(sle):
+		reconcile_draft_ledgers(sle)
 		submit_stock_location_ledgers(
 			sle.get("voucher_type"),
 			sle.get("voucher_no"),
@@ -86,6 +87,112 @@ def create_stock_location_ledgers(sle):
 		repost_location_balance(
 			{"item_code": item_code, "warehouse": warehouse, "serial_no": serial_no, "batch_no": batch_no}
 		)
+
+
+def make_draft_ledgers_from_bundle(bundle):
+	if bundle.docstatus != 0 or not bundle.voucher_no or not bundle.voucher_detail_no:
+		return
+
+	if frappe.db.exists(
+		"Stock Ledger Entry",
+		{"voucher_no": bundle.voucher_no, "voucher_detail_no": bundle.voucher_detail_no},
+	):
+		return
+
+	delete_draft_ledgers(bundle.voucher_type, bundle.voucher_no, bundle.voucher_detail_no, bundle.warehouse)
+
+	entries = get_bundle_entry_details(bundle.name)
+	if not entries:
+		return
+
+	sle = frappe._dict(
+		{
+			"item_code": bundle.item_code,
+			"warehouse": bundle.warehouse,
+			"company": bundle.company,
+			"voucher_type": bundle.voucher_type,
+			"voucher_no": bundle.voucher_no,
+			"voucher_detail_no": bundle.voucher_detail_no,
+			"posting_datetime": bundle.posting_datetime,
+			"is_cancelled": 0,
+		}
+	)
+	values = [build_location_values(sle, entry, docstatus=0) for entry in entries]
+	frappe.db.bulk_insert("Stock Location Ledger", list(SLL_INSERT_FIELDS), values, ignore_duplicates=True)
+
+
+def delete_draft_ledgers(voucher_type, voucher_no, voucher_detail_no, warehouse):
+	frappe.db.delete(
+		"Stock Location Ledger",
+		{
+			"voucher_type": voucher_type,
+			"voucher_no": voucher_no,
+			"voucher_detail_no": voucher_detail_no,
+			"warehouse": warehouse,
+			"docstatus": 0,
+		},
+	)
+
+
+def reconcile_draft_ledgers(sle):
+	entries = get_serial_batch_details(sle)
+	matched = set()
+	for entry in entries:
+		name = get_matching_draft_ledger(sle, entry)
+		if name:
+			update_draft_valuation(name, entry)
+			matched.add(name)
+		else:
+			values = [build_location_values(sle, entry, docstatus=0)]
+			frappe.db.bulk_insert(
+				"Stock Location Ledger", list(SLL_INSERT_FIELDS), values, ignore_duplicates=True
+			)
+
+	remove_unmatched_draft_ledgers(sle, matched)
+
+
+def get_matching_draft_ledger(sle, entry):
+	filters = {
+		"voucher_type": sle.get("voucher_type"),
+		"voucher_no": sle.get("voucher_no"),
+		"voucher_detail_no": sle.get("voucher_detail_no"),
+		"warehouse": sle.get("warehouse"),
+		"docstatus": 0,
+		"serial_no": entry.get("serial_no") or ["is", "not set"],
+		"batch_no": entry.get("batch_no") or ["is", "not set"],
+	}
+	return frappe.db.get_value("Stock Location Ledger", filters, "name")
+
+
+def update_draft_valuation(name, entry):
+	frappe.db.set_value(
+		"Stock Location Ledger",
+		name,
+		{
+			"qty": flt(entry.get("qty")),
+			"incoming_rate": flt(entry.get("incoming_rate")),
+			"outgoing_rate": flt(entry.get("outgoing_rate")),
+			"stock_value_difference": flt(entry.get("stock_value_difference")),
+			"stock_queue": entry.get("stock_queue"),
+			"is_outward": cint(entry.get("is_outward")),
+			"type_of_transaction": entry.get("type_of_transaction"),
+		},
+		update_modified=False,
+	)
+
+
+def remove_unmatched_draft_ledgers(sle, matched):
+	filters = {
+		"voucher_type": sle.get("voucher_type"),
+		"voucher_no": sle.get("voucher_no"),
+		"voucher_detail_no": sle.get("voucher_detail_no"),
+		"warehouse": sle.get("warehouse"),
+		"docstatus": 0,
+	}
+	if matched:
+		filters["name"] = ["not in", list(matched)]
+
+	frappe.db.delete("Stock Location Ledger", filters)
 
 
 def get_voucher_entries(voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, fields=None):
@@ -191,7 +298,7 @@ def get_bundle_entry_details(bundle):
 	)
 
 
-def build_location_values(sle, entry):
+def build_location_values(sle, entry, docstatus=1):
 	from erpnext.stock.utils import get_combine_datetime
 
 	timestamp = now()
@@ -211,7 +318,7 @@ def build_location_values(sle, entry):
 		timestamp,
 		frappe.session.user,
 		frappe.session.user,
-		1,
+		docstatus,
 		entry.get("idx") or 1,
 		sle.get("item_code"),
 		entry.get("serial_no"),
