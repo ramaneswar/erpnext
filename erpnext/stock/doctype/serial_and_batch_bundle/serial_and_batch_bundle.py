@@ -2557,7 +2557,7 @@ def get_serial_nos_based_on_filters(filters, fields, order_by, kwargs):
 
 def get_serial_nos_from_sre(kwargs):
 	table = frappe.qb.DocType("Stock Reservation Entry")
-	child_table = frappe.qb.DocType("Serial and Batch Entry")
+	child_table = frappe.qb.DocType("Stock Reservation Serial Batch")
 	query = (
 		frappe.qb.from_(table)
 		.join(child_table)
@@ -2796,7 +2796,7 @@ def get_reserved_serial_nos_for_sre(kwargs) -> list:
 	"""Returns a list of `Serial No` reserved in Stock Reservation Entry."""
 
 	sre = frappe.qb.DocType("Stock Reservation Entry")
-	sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+	sb_entry = frappe.qb.DocType("Stock Reservation Serial Batch")
 	query = (
 		frappe.qb.from_(sre)
 		.inner_join(sb_entry)
@@ -2829,7 +2829,7 @@ def get_serial_no_reservation(item_code: str, serial_no: str, warehouse: str) ->
 	"""Returns the Stock Reservation Entry that has reserved the given serial number, if any."""
 
 	sre = frappe.qb.DocType("Stock Reservation Entry")
-	sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+	sb_entry = frappe.qb.DocType("Stock Reservation Serial Batch")
 	result = (
 		frappe.qb.from_(sre)
 		.inner_join(sb_entry)
@@ -2932,7 +2932,7 @@ def get_reserved_batches_for_sre(kwargs) -> dict:
 	"""Returns a dict of `Batch No` followed by the `Qty` reserved in Stock Reservation Entry."""
 
 	sre = frappe.qb.DocType("Stock Reservation Entry")
-	sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+	sb_entry = frappe.qb.DocType("Stock Reservation Serial Batch")
 	query = (
 		frappe.qb.from_(sre)
 		.inner_join(sb_entry)
@@ -3077,7 +3077,7 @@ def get_cross_warehouse_reserved_batches(kwargs) -> set:
 
 def get_cross_warehouse_sre_details(kwargs):
 	sre = frappe.qb.DocType("Stock Reservation Entry")
-	sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+	sb_entry = frappe.qb.DocType("Stock Reservation Serial Batch")
 	query = (
 		frappe.qb.from_(sre)
 		.inner_join(sb_entry)
@@ -3111,7 +3111,7 @@ def get_batch_nos_from_sre(kwargs):
 	from frappe.query_builder.functions import Sum
 
 	table = frappe.qb.DocType("Stock Reservation Entry")
-	child_table = frappe.qb.DocType("Serial and Batch Entry")
+	child_table = frappe.qb.DocType("Stock Reservation Serial Batch")
 
 	query = (
 		frappe.qb.from_(table)
@@ -3137,7 +3137,7 @@ def get_batch_nos_from_sre(kwargs):
 
 def get_batches_to_be_considered(sales_order_name):
 	parent = frappe.qb.DocType("Stock Reservation Entry")
-	child = frappe.qb.DocType("Serial and Batch Entry")
+	child = frappe.qb.DocType("Stock Reservation Serial Batch")
 
 	query = (
 		frappe.qb.from_(parent)

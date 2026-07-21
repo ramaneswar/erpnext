@@ -667,7 +667,7 @@ class SerialBatchBundleService:
 
 	def get_reserved_batches(self, batches):
 		doctype = frappe.qb.DocType("Stock Reservation Entry")
-		child_doc = frappe.qb.DocType("Serial and Batch Entry")
+		child_doc = frappe.qb.DocType("Stock Reservation Serial Batch")
 
 		return (
 			frappe.qb.from_(doctype)

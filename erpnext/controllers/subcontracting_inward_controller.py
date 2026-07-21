@@ -452,7 +452,7 @@ class SubcontractingInwardController:
 		serial_nos, batch_nos = [], frappe._dict()
 
 		table = frappe.qb.DocType("Stock Reservation Entry")
-		child_table = frappe.qb.DocType("Serial and Batch Entry")
+		child_table = frappe.qb.DocType("Stock Reservation Serial Batch")
 		query = (
 			frappe.qb.from_(table)
 			.join(child_table)
@@ -1068,7 +1068,7 @@ class SubcontractingInwardController:
 
 				if serial_list or batch_list:
 					table = frappe.qb.DocType("Stock Reservation Entry")
-					child_table = frappe.qb.DocType("Serial and Batch Entry")
+					child_table = frappe.qb.DocType("Stock Reservation Serial Batch")
 					query = (
 						frappe.qb.from_(table)
 						.join(child_table)
@@ -1091,7 +1091,7 @@ class SubcontractingInwardController:
 					consumed_qty = {batch: 0 for batch in batch_list}
 					for row in result:
 						if serial_list:
-							frappe.get_doc("Serial and Batch Entry", row.sbe_name).db_set(
+							frappe.get_doc("Stock Reservation Serial Batch", row.sbe_name).db_set(
 								"delivered_qty", 1 if self._action == "submit" else 0
 							)
 							qty_to_deliver[row.sre_name] += row.qty
@@ -1105,7 +1105,7 @@ class SubcontractingInwardController:
 							)
 
 							qty = min(row.qty, sabe_qty)
-							sbe_doc = frappe.get_doc("Serial and Batch Entry", row.sbe_name)
+							sbe_doc = frappe.get_doc("Stock Reservation Serial Batch", row.sbe_name)
 							sbe_doc.db_set(
 								"delivered_qty",
 								sbe_doc.delivered_qty + (qty if self._action == "submit" else -qty),

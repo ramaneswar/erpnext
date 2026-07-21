@@ -466,7 +466,7 @@ class TestStockReservationEntry(ERPNextTestSuite):
 			self.assertEqual(rows[0].reserved_qty, 10)
 			self.assertEqual(rows[0].reservation_based_on, "Serial and Batch")
 			pinned = frappe.get_all(
-				"Serial and Batch Entry",
+				"Stock Reservation Serial Batch",
 				filters={"parent": rows[0].name, "parentfield": "sb_entries"},
 			)
 			self.assertGreaterEqual(len(pinned), 1, "serial/batch entries should be pinned on the SRE")
@@ -656,7 +656,7 @@ class TestStockReservationEntry(ERPNextTestSuite):
 			self.assertEqual(sre_details.delivered_qty, sre_details.reserved_qty)
 
 		sre = frappe.qb.DocType("Stock Reservation Entry")
-		sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+		sb_entry = frappe.qb.DocType("Stock Reservation Serial Batch")
 		for item in dn.items:
 			if item.serial_and_batch_bundle:
 				reserved_sb_entries = (
@@ -708,7 +708,7 @@ class TestStockReservationEntry(ERPNextTestSuite):
 
 			if sre_details.reservation_based_on == "Serial and Batch":
 				sb_entries = frappe.db.get_all(
-					"Serial and Batch Entry",
+					"Stock Reservation Serial Batch",
 					filters={"parenttype": "Stock Reservation Entry", "parent": sre_details.name},
 					fields=["delivered_qty"],
 				)
@@ -762,7 +762,7 @@ class TestStockReservationEntry(ERPNextTestSuite):
 			self.assertEqual(item.stock_reserved_qty, sre_details.reserved_qty)
 
 		sre = frappe.qb.DocType("Stock Reservation Entry")
-		sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+		sb_entry = frappe.qb.DocType("Stock Reservation Serial Batch")
 		for location in pl.locations:
 			# Test - 2: Reserved Qty should be updated in Pick List Item.
 			self.assertEqual(location.stock_reserved_qty, location.qty)
@@ -869,7 +869,7 @@ class TestStockReservationEntry(ERPNextTestSuite):
 					as_list=True,
 				)
 				reserved_sb_details = frappe.db.get_all(
-					"Serial and Batch Entry",
+					"Stock Reservation Serial Batch",
 					filters={"parent": sre},
 					fields=["serial_no", "batch_no", "qty"],
 					as_list=True,
@@ -966,7 +966,7 @@ def make_batch_item():
 
 def get_reserved_batch_nos(sales_order: str) -> set:
 	sre = frappe.qb.DocType("Stock Reservation Entry")
-	sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+	sb_entry = frappe.qb.DocType("Stock Reservation Serial Batch")
 
 	batch_nos = (
 		frappe.qb.from_(sre)

@@ -23,7 +23,9 @@ class StockReservationEntry(Document):
 	if TYPE_CHECKING:
 		from frappe.types import DF
 
-		from erpnext.stock.doctype.serial_and_batch_entry.serial_and_batch_entry import SerialandBatchEntry
+		from erpnext.stock.doctype.stock_reservation_serial_batch.stock_reservation_serial_batch import (
+			StockReservationSerialBatch,
+		)
 
 		amended_from: DF.Link | None
 		available_qty: DF.Float
@@ -47,7 +49,7 @@ class StockReservationEntry(Document):
 		project: DF.Link | None
 		reservation_based_on: DF.Literal["Qty", "Serial and Batch"]
 		reserved_qty: DF.Float
-		sb_entries: DF.Table[SerialandBatchEntry]
+		sb_entries: DF.Table[StockReservationSerialBatch]
 		status: DF.Literal[
 			"Draft",
 			"Partially Reserved",
@@ -771,7 +773,7 @@ def get_available_serial_nos_to_reserve(
 		available_serial_nos_list = [tuple(d.values()) for d in available_serial_nos]
 
 		sre = frappe.qb.DocType("Stock Reservation Entry")
-		sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+		sb_entry = frappe.qb.DocType("Stock Reservation Serial Batch")
 		query = (
 			frappe.qb.from_(sre)
 			.left_join(sb_entry)
@@ -959,7 +961,7 @@ def get_sre_reserved_serial_nos_details(
 	"""Returns a dict of `Serial No` reserved in Stock Reservation Entry. The dict is like {serial_no: sre_name, ...}"""
 
 	sre = frappe.qb.DocType("Stock Reservation Entry")
-	sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+	sb_entry = frappe.qb.DocType("Stock Reservation Serial Batch")
 	query = (
 		frappe.qb.from_(sre)
 		.inner_join(sb_entry)
@@ -985,7 +987,7 @@ def get_sre_reserved_batch_nos_details(item_code: str, warehouse: str, batch_nos
 	"""Returns a dict of `Batch Qty` reserved in Stock Reservation Entry. The dict is like {batch_no: qty, ...}"""
 
 	sre = frappe.qb.DocType("Stock Reservation Entry")
-	sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+	sb_entry = frappe.qb.DocType("Stock Reservation Serial Batch")
 	query = (
 		frappe.qb.from_(sre)
 		.inner_join(sb_entry)
@@ -1045,7 +1047,7 @@ def get_serial_batch_entries_for_voucher(sre_names: list[str]) -> list[dict]:
 	"""Returns a list of `Serial and Batch Entries` for the provided voucher."""
 
 	sre = frappe.qb.DocType("Stock Reservation Entry")
-	sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+	sb_entry = frappe.qb.DocType("Stock Reservation Serial Batch")
 
 	return (
 		frappe.qb.from_(sre)
@@ -1481,7 +1483,7 @@ class StockReservation:
 			docnames = [docnames]
 
 		sre = frappe.qb.DocType("Stock Reservation Entry")
-		sabb_entry = frappe.qb.DocType("Serial and Batch Entry")
+		sabb_entry = frappe.qb.DocType("Stock Reservation Serial Batch")
 
 		query = (
 			frappe.qb.from_(sre)
@@ -1903,7 +1905,7 @@ def get_stock_reservation_entries_for_voucher(
 
 def update_serial_batch_delivered_qty(row, name, is_cancelled=False):
 	if row.serial_nos:
-		doctype = frappe.qb.DocType("Serial and Batch Entry")
+		doctype = frappe.qb.DocType("Stock Reservation Serial Batch")
 		query = (
 			frappe.qb.update(doctype)
 			.set(doctype.delivered_qty, (doctype.delivered_qty + (1 if not is_cancelled else -1)))
@@ -1914,7 +1916,7 @@ def update_serial_batch_delivered_qty(row, name, is_cancelled=False):
 
 	elif row.batches:
 		for batch_no, qty in row.batches.items():
-			doctype = frappe.qb.DocType("Serial and Batch Entry")
+			doctype = frappe.qb.DocType("Stock Reservation Serial Batch")
 			query = (
 				frappe.qb.update(doctype)
 				.set(doctype.delivered_qty, (doctype.delivered_qty + (qty if not is_cancelled else -1 * qty)))
@@ -1926,7 +1928,7 @@ def update_serial_batch_delivered_qty(row, name, is_cancelled=False):
 
 def get_reserved_materials(voucher_no):
 	doctype = frappe.qb.DocType("Stock Reservation Entry")
-	serial_batch_doc = frappe.qb.DocType("Serial and Batch Entry")
+	serial_batch_doc = frappe.qb.DocType("Stock Reservation Serial Batch")
 
 	query = (
 		frappe.qb.from_(doctype)

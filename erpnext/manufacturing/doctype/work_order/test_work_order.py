@@ -4979,7 +4979,7 @@ class TestWorkOrder(ERPNextTestSuite):
 
 def get_reserved_entries(voucher_no, warehouse=None):
 	doctype = frappe.qb.DocType("Stock Reservation Entry")
-	sabb = frappe.qb.DocType("Serial and Batch Entry")
+	sabb = frappe.qb.DocType("Stock Reservation Serial Batch")
 
 	query = (
 		frappe.qb.from_(doctype)

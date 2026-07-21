@@ -205,7 +205,7 @@ def set_serial_batch_for_bundle_reservation(source, target, use_serial_batch_fie
 						if item.has_serial_no:
 							serial_nos.extend(
 								frappe.get_all(
-									"Serial and Batch Entry",
+									"Stock Reservation Serial Batch",
 									filters={"parent": item.name},
 									pluck="serial_no",
 								)
@@ -213,7 +213,7 @@ def set_serial_batch_for_bundle_reservation(source, target, use_serial_batch_fie
 						if item.has_batch_no:
 							batch_nos.extend(
 								frappe.get_all(
-									"Serial and Batch Entry",
+									"Stock Reservation Serial Batch",
 									filters={"parent": item.name},
 									pluck="batch_no",
 								)
@@ -387,7 +387,7 @@ def make_delivery_note(
 						# multiple batches, so fall back to a bundle in that case.
 						dn_item.use_serial_batch_fields = 1
 						sb_entries = frappe.get_all(
-							"Serial and Batch Entry",
+							"Stock Reservation Serial Batch",
 							filters={"parent": sre.name},
 							fields=["serial_no", "batch_no"],
 						)
