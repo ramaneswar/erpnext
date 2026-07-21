@@ -476,9 +476,13 @@ class StockController(AccountsController):
 
 					working_qty = 0
 					if sre_doc.reservation_based_on == "Serial and Batch":
-						sbb = frappe.get_doc("Serial and Batch Bundle", item.serial_and_batch_bundle)
+						from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+							get_voucher_serial_batch_qty,
+						)
+
+						sbb_entries = get_voucher_serial_batch_qty(self.doctype, self.name, item.name)
 						if sre_doc.has_serial_no:
-							serial_nos = [d.serial_no for d in sbb.entries]
+							serial_nos = [d.serial_no for d in sbb_entries]
 							for entry in sre_doc.sb_entries:
 								if entry.serial_no in serial_nos:
 									entry.delivered_qty = 1 if self._action == "submit" else 0
@@ -486,7 +490,7 @@ class StockController(AccountsController):
 									working_qty += 1
 									serial_nos.remove(entry.serial_no)
 						else:
-							batch_qty = {d.batch_no: -1 * d.qty for d in sbb.entries}
+							batch_qty = {d.batch_no: -1 * d.qty for d in sbb_entries}
 							for entry in sre_doc.sb_entries:
 								if entry.batch_no in batch_qty:
 									delivered_qty = min(

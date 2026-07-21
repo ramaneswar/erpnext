@@ -223,6 +223,25 @@ def get_voucher_entries(
 	return query.run(as_dict=True)
 
 
+def get_voucher_serial_batch_qty(voucher_type, voucher_no, voucher_detail_no=None, warehouse=None):
+	"""Serial/batch composition (serial_no, batch_no, qty) of a voucher line, read
+	independent of docstatus so it is available before the ledger is submitted and after
+	it is cancelled. A voucher_no only ever holds one lifecycle state, so no duplication."""
+	table = frappe.qb.DocType("Stock Location Ledger")
+	query = (
+		frappe.qb.from_(table)
+		.select(table.serial_no, table.batch_no, table.qty)
+		.where((table.voucher_type == voucher_type) & (table.voucher_no == voucher_no))
+		.orderby(table.idx, order=Order.asc)
+	)
+	if voucher_detail_no:
+		query = query.where(table.voucher_detail_no == voucher_detail_no)
+	if warehouse:
+		query = query.where(table.warehouse == warehouse)
+
+	return query.run(as_dict=True)
+
+
 def get_serial_nos_for_voucher(voucher_type, voucher_no, voucher_detail_no=None, warehouse=None):
 	rows = get_voucher_entries(voucher_type, voucher_no, voucher_detail_no, warehouse, fields=["serial_no"])
 	return [row.serial_no for row in rows if row.serial_no]
