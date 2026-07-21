@@ -41,14 +41,37 @@ class StockLocationLedger(Document):
 
 
 def make_stock_location_ledgers_from_sle(sle):
-	"""Additively mirror a Stock Ledger Entry's serial/batch detail into Stock Location
-	Ledger rows. Transitional: runs alongside Serial and Batch Bundle until the readers
-	are repointed, so the new ledger is populated for every serial/batch movement.
-	"""
 	if cint(sle.get("is_cancelled")):
 		cancel_stock_location_ledgers(sle.get("voucher_type"), sle.get("voucher_no"))
 		return
 
+	if draft_ledgers_exist(sle):
+		submit_stock_location_ledgers(
+			sle.get("voucher_type"),
+			sle.get("voucher_no"),
+			sle.get("voucher_detail_no"),
+			sle.get("warehouse"),
+		)
+	else:
+		create_stock_location_ledgers(sle)
+
+
+def draft_ledgers_exist(sle):
+	return bool(
+		frappe.db.exists(
+			"Stock Location Ledger",
+			{
+				"voucher_type": sle.get("voucher_type"),
+				"voucher_no": sle.get("voucher_no"),
+				"voucher_detail_no": sle.get("voucher_detail_no"),
+				"warehouse": sle.get("warehouse"),
+				"docstatus": 0,
+			},
+		)
+	)
+
+
+def create_stock_location_ledgers(sle):
 	entries = get_serial_batch_details(sle)
 	if not entries:
 		return
@@ -210,22 +233,30 @@ def build_location_values(sle, entry):
 	)
 
 
-def submit_stock_location_ledgers(voucher_type, voucher_no):
-	_set_docstatus(voucher_type, voucher_no, from_docstatus=0, to_docstatus=1)
-	repost_qty_after_transaction_for_voucher(voucher_type, voucher_no)
+def submit_stock_location_ledgers(voucher_type, voucher_no, voucher_detail_no=None, warehouse=None):
+	_set_docstatus(voucher_type, voucher_no, 0, 1, voucher_detail_no=voucher_detail_no, warehouse=warehouse)
+	repost_qty_after_transaction_for_voucher(voucher_type, voucher_no, voucher_detail_no, warehouse)
 
 
 def cancel_stock_location_ledgers(voucher_type, voucher_no):
-	_set_docstatus(voucher_type, voucher_no, from_docstatus=1, to_docstatus=2, is_cancelled=1)
+	_set_docstatus(voucher_type, voucher_no, 1, 2, is_cancelled=1)
 	repost_qty_after_transaction_for_voucher(voucher_type, voucher_no, include_cancelled=True)
 
 
-def _set_docstatus(voucher_type, voucher_no, from_docstatus, to_docstatus, is_cancelled=0):
+def _set_docstatus(
+	voucher_type,
+	voucher_no,
+	from_docstatus,
+	to_docstatus,
+	is_cancelled=0,
+	voucher_detail_no=None,
+	warehouse=None,
+):
 	table = frappe.qb.DocType("Stock Location Ledger")
 	query = (
 		frappe.qb.update(table)
 		.set(table.docstatus, to_docstatus)
-		.set(table.modified, frappe.utils.now())
+		.set(table.modified, now())
 		.set(table.modified_by, frappe.session.user)
 		.where(
 			(table.voucher_type == voucher_type)
@@ -234,15 +265,25 @@ def _set_docstatus(voucher_type, voucher_no, from_docstatus, to_docstatus, is_ca
 		)
 	)
 
+	if voucher_detail_no:
+		query = query.where(table.voucher_detail_no == voucher_detail_no)
+	if warehouse:
+		query = query.where(table.warehouse == warehouse)
 	if is_cancelled:
 		query = query.set(table.is_cancelled, 1)
 
 	query.run()
 
 
-def repost_qty_after_transaction_for_voucher(voucher_type, voucher_no, include_cancelled=False):
+def repost_qty_after_transaction_for_voucher(
+	voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, include_cancelled=False
+):
 	table = frappe.qb.DocType("Stock Location Ledger")
 	condition = (table.voucher_type == voucher_type) & (table.voucher_no == voucher_no)
+	if voucher_detail_no:
+		condition = condition & (table.voucher_detail_no == voucher_detail_no)
+	if warehouse:
+		condition = condition & (table.warehouse == warehouse)
 	if not include_cancelled:
 		condition = condition & (table.is_cancelled == 0)
 
