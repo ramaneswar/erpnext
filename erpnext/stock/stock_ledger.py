@@ -1288,7 +1288,7 @@ class update_entries_after:
 		from erpnext.stock.serial_batch_bundle import BatchNoValuation, SerialNoValuation
 
 		sabb_data = get_serial_batch_valuation_details(
-			sle.voucher_type, sle.voucher_no, sle.voucher_detail_no, sle.warehouse
+			sle.voucher_type, sle.voucher_no, sle.voucher_detail_no, sle.warehouse, sle.item_code
 		) or get_serial_from_sabb(sle.serial_and_batch_bundle)
 		if not sabb_data:
 			doc.update({"total_amount": 0.0, "total_qty": 0.0, "avg_rate": 0.0})

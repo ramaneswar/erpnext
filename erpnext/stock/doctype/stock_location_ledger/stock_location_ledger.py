@@ -195,7 +195,9 @@ def remove_unmatched_draft_ledgers(sle, matched):
 	frappe.db.delete("Stock Location Ledger", filters)
 
 
-def get_voucher_entries(voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, fields=None):
+def get_voucher_entries(
+	voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, fields=None, item_code=None
+):
 	table = frappe.qb.DocType("Stock Location Ledger")
 	query = (
 		frappe.qb.from_(table)
@@ -212,6 +214,8 @@ def get_voucher_entries(voucher_type, voucher_no, voucher_detail_no=None, wareho
 		query = query.where(table.voucher_detail_no == voucher_detail_no)
 	if warehouse:
 		query = query.where(table.warehouse == warehouse)
+	if item_code:
+		query = query.where(table.item_code == item_code)
 
 	for field in fields or ["name"]:
 		query = query.select(table[field])
@@ -236,15 +240,19 @@ def get_batches_for_voucher(voucher_type, voucher_no, voucher_detail_no=None, wa
 	return batches
 
 
-def get_serial_batch_valuation_details(voucher_type, voucher_no, voucher_detail_no=None, warehouse=None):
+def get_serial_batch_valuation_details(
+	voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, item_code=None
+):
 	"""Serial/batch valuation rows shaped like stock_ledger.get_serial_from_sabb
-	(serial_no, batch_no, name, qty, incoming_rate), sourced from Stock Location Ledger."""
+	(serial_no, batch_no, name, qty, incoming_rate), sourced from Stock Location Ledger.
+	Scoped by item_code so packed-item vouchers (many items per voucher_detail_no) don't mix."""
 	return get_voucher_entries(
 		voucher_type,
 		voucher_no,
 		voucher_detail_no,
 		warehouse,
 		fields=["serial_no", "batch_no", "name", "qty", "incoming_rate"],
+		item_code=item_code,
 	)
 
 
