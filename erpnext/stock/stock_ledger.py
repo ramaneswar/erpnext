@@ -1282,9 +1282,14 @@ class update_entries_after:
 			)
 
 	def update_serial_batch_no_valuation(self, sle, doc, prev_sle=None):
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			get_serial_batch_valuation_details,
+		)
 		from erpnext.stock.serial_batch_bundle import BatchNoValuation, SerialNoValuation
 
-		sabb_data = get_serial_from_sabb(sle.serial_and_batch_bundle)
+		sabb_data = get_serial_batch_valuation_details(
+			sle.voucher_type, sle.voucher_no, sle.voucher_detail_no, sle.warehouse
+		) or get_serial_from_sabb(sle.serial_and_batch_bundle)
 		if not sabb_data:
 			doc.update({"total_amount": 0.0, "total_qty": 0.0, "avg_rate": 0.0})
 			return

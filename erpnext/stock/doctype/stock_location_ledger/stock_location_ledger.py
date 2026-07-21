@@ -106,6 +106,18 @@ def get_batches_for_voucher(voucher_type, voucher_no, voucher_detail_no=None, wa
 	return batches
 
 
+def get_serial_batch_valuation_details(voucher_type, voucher_no, voucher_detail_no=None, warehouse=None):
+	"""Serial/batch valuation rows shaped like stock_ledger.get_serial_from_sabb
+	(serial_no, batch_no, name, qty, incoming_rate), sourced from Stock Location Ledger."""
+	return get_voucher_entries(
+		voucher_type,
+		voucher_no,
+		voucher_detail_no,
+		warehouse,
+		fields=["serial_no", "batch_no", "name", "qty", "incoming_rate"],
+	)
+
+
 def get_serial_batch_details(sle):
 	if sle.get("serial_and_batch_bundle"):
 		return get_bundle_entry_details(sle.get("serial_and_batch_bundle"))
