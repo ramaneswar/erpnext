@@ -13,7 +13,7 @@ from erpnext.tests.utils import ERPNextTestSuite
 
 
 class TestStockLocationLedger(ERPNextTestSuite):
-	def make_draft_ledger(self, voucher_no, qty=1, batch_no=None, posting_datetime=None):
+	def make_draft_ledger(self, voucher_no, qty=1, batch_no=None, posting_datetime=None, submit=False):
 		doc = frappe.get_doc(
 			{
 				"doctype": "Stock Location Ledger",
@@ -31,6 +31,8 @@ class TestStockLocationLedger(ERPNextTestSuite):
 		)
 		doc.flags.ignore_links = True
 		doc.insert(ignore_permissions=True)
+		if submit:
+			frappe.db.set_value("Stock Location Ledger", doc.name, "docstatus", 1)
 		return doc
 
 	def setUp(self):
@@ -71,9 +73,9 @@ class TestStockLocationLedger(ERPNextTestSuite):
 
 	def test_running_balance_maintained_in_posting_order(self):
 		batch = frappe.generate_hash(length=10)
-		r1 = self.make_draft_ledger(frappe.generate_hash(length=10), qty=10, batch_no=batch)
-		r2 = self.make_draft_ledger(frappe.generate_hash(length=10), qty=-4, batch_no=batch)
-		r3 = self.make_draft_ledger(frappe.generate_hash(length=10), qty=6, batch_no=batch)
+		r1 = self.make_draft_ledger(frappe.generate_hash(length=10), qty=10, batch_no=batch, submit=True)
+		r2 = self.make_draft_ledger(frappe.generate_hash(length=10), qty=-4, batch_no=batch, submit=True)
+		r3 = self.make_draft_ledger(frappe.generate_hash(length=10), qty=6, batch_no=batch, submit=True)
 
 		repost_location_balance(
 			{"item_code": self.item, "warehouse": "_Test Warehouse - _TC", "batch_no": batch}
@@ -83,10 +85,34 @@ class TestStockLocationLedger(ERPNextTestSuite):
 		self.assertEqual(self.qty_after(r2.name), 6)
 		self.assertEqual(self.qty_after(r3.name), 12)
 
+	def test_draft_rows_excluded_from_balance_until_submitted(self):
+		batch = frappe.generate_hash(length=10)
+		submitted = self.make_draft_ledger(
+			frappe.generate_hash(length=10), qty=10, batch_no=batch, submit=True
+		)
+		draft = self.make_draft_ledger(frappe.generate_hash(length=10), qty=-4, batch_no=batch)
+
+		repost_location_balance(
+			{"item_code": self.item, "warehouse": "_Test Warehouse - _TC", "batch_no": batch}
+		)
+
+		self.assertEqual(self.qty_after(submitted.name), 10)
+		self.assertEqual(self.qty_after(draft.name), 0)
+
+		frappe.db.set_value("Stock Location Ledger", draft.name, "docstatus", 1)
+		repost_location_balance(
+			{"item_code": self.item, "warehouse": "_Test Warehouse - _TC", "batch_no": batch}
+		)
+		self.assertEqual(self.qty_after(draft.name), 6)
+
 	def test_backdated_entry_recomputes_following_balances(self):
 		batch = frappe.generate_hash(length=10)
 		later = self.make_draft_ledger(
-			frappe.generate_hash(length=10), qty=10, batch_no=batch, posting_datetime="2026-07-10 10:00:00"
+			frappe.generate_hash(length=10),
+			qty=10,
+			batch_no=batch,
+			posting_datetime="2026-07-10 10:00:00",
+			submit=True,
 		)
 		repost_location_balance(
 			{"item_code": self.item, "warehouse": "_Test Warehouse - _TC", "batch_no": batch}
@@ -95,7 +121,11 @@ class TestStockLocationLedger(ERPNextTestSuite):
 
 		# insert an entry dated BEFORE the existing one
 		earlier = self.make_draft_ledger(
-			frappe.generate_hash(length=10), qty=3, batch_no=batch, posting_datetime="2026-07-05 10:00:00"
+			frappe.generate_hash(length=10),
+			qty=3,
+			batch_no=batch,
+			posting_datetime="2026-07-05 10:00:00",
+			submit=True,
 		)
 		repost_location_balance(
 			{"item_code": self.item, "warehouse": "_Test Warehouse - _TC", "batch_no": batch}
@@ -107,8 +137,8 @@ class TestStockLocationLedger(ERPNextTestSuite):
 	def test_balance_isolated_per_batch(self):
 		batch_a = frappe.generate_hash(length=10)
 		batch_b = frappe.generate_hash(length=10)
-		a = self.make_draft_ledger(frappe.generate_hash(length=10), qty=7, batch_no=batch_a)
-		b = self.make_draft_ledger(frappe.generate_hash(length=10), qty=5, batch_no=batch_b)
+		a = self.make_draft_ledger(frappe.generate_hash(length=10), qty=7, batch_no=batch_a, submit=True)
+		b = self.make_draft_ledger(frappe.generate_hash(length=10), qty=5, batch_no=batch_b, submit=True)
 
 		for batch in (batch_a, batch_b):
 			repost_location_balance(

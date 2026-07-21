@@ -319,7 +319,7 @@ def repost_location_balance(row):
 
 def get_location_entries(row):
 	table = frappe.qb.DocType("Stock Location Ledger")
-	condition = (table.item_code == row.get("item_code")) & (table.is_cancelled == 0)
+	condition = (table.item_code == row.get("item_code")) & (table.is_cancelled == 0) & (table.docstatus == 1)
 	for field in ("warehouse", "serial_no", "batch_no"):
 		value = row.get(field)
 		condition = condition & (table[field] == value if value else table[field].isnull())
