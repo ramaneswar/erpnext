@@ -9,9 +9,9 @@
   "specification",
   "parameter_group",
   "status",
+  "manual_inspection",
   "value",
   "numeric",
-  "manual_inspection",
   "column_break_4",
   "min_value",
   "max_value",
@@ -52,19 +52,20 @@
    "fieldtype": "Data",
    "label": "Acceptance Criteria Value",
    "oldfieldname": "value",
-   "oldfieldtype": "Data"
+   "oldfieldtype": "Data",
+   "in_list_view": 1
   },
   {
-   "columns": 2,
+   "depends_on": "eval:doc.numeric",
    "fieldname": "reading_1",
    "fieldtype": "Data",
-   "in_list_view": 1,
    "label": "Reading 1",
    "oldfieldname": "reading_1",
    "oldfieldtype": "Data"
   },
   {
    "columns": 1,
+   "depends_on": "eval:doc.numeric",
    "fieldname": "reading_2",
    "fieldtype": "Data",
    "label": "Reading 2",
@@ -73,6 +74,7 @@
   },
   {
    "columns": 1,
+   "depends_on": "eval:doc.numeric",
    "fieldname": "reading_3",
    "fieldtype": "Data",
    "label": "Reading 3",
@@ -80,6 +82,7 @@
    "oldfieldtype": "Data"
   },
   {
+   "depends_on": "eval:doc.numeric",
    "fieldname": "reading_4",
    "fieldtype": "Data",
    "label": "Reading 4",
@@ -87,6 +90,7 @@
    "oldfieldtype": "Data"
   },
   {
+   "depends_on": "eval:doc.numeric",
    "fieldname": "reading_5",
    "fieldtype": "Data",
    "label": "Reading 5",
@@ -94,6 +98,7 @@
    "oldfieldtype": "Data"
   },
   {
+   "depends_on": "eval:doc.numeric",
    "fieldname": "reading_6",
    "fieldtype": "Data",
    "label": "Reading 6",
@@ -101,6 +106,7 @@
    "oldfieldtype": "Data"
   },
   {
+   "depends_on": "eval:doc.numeric",
    "fieldname": "reading_7",
    "fieldtype": "Data",
    "label": "Reading 7",
@@ -108,6 +114,7 @@
    "oldfieldtype": "Data"
   },
   {
+   "depends_on": "eval:doc.numeric",
    "fieldname": "reading_8",
    "fieldtype": "Data",
    "label": "Reading 8",
@@ -115,6 +122,7 @@
    "oldfieldtype": "Data"
   },
   {
+   "depends_on": "eval:doc.numeric",
    "fieldname": "reading_9",
    "fieldtype": "Data",
    "label": "Reading 9",
@@ -122,6 +130,7 @@
    "oldfieldtype": "Data"
   },
   {
+   "depends_on": "eval:doc.numeric",
    "fieldname": "reading_10",
    "fieldtype": "Data",
    "label": "Reading 10",
@@ -203,13 +212,14 @@
    "description": "Set the status manually.",
    "fieldname": "manual_inspection",
    "fieldtype": "Check",
-   "label": "Manual Inspection"
+   "label": "Manual Inspection",
+   "in_list_view": 1,
+   "columns": 1
   },
   {
-   "default": "1",
+   "default": "0",
    "fieldname": "numeric",
    "fieldtype": "Check",
-   "in_list_view": 1,
    "label": "Numeric"
   },
   {

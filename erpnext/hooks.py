@@ -58,6 +58,10 @@ extend_doctype_class = {"Address": "erpnext.accounts.custom.address.ERPNextAddre
 
 override_whitelisted_methods = {"frappe.www.contact.send_message": "erpnext.templates.utils.send_message"}
 
+# a Quality Control warehouse is never an ordinary pick: the default Warehouse
+# link query hides the type unless a field filters on warehouse types itself
+standard_queries = {"Warehouse": "erpnext.controllers.queries.warehouse_link_query"}
+
 welcome_email = "erpnext.setup.utils.welcome_email"
 
 # setup wizard
@@ -487,7 +491,10 @@ scheduler_events = {
 		"erpnext.utilities.doctype.video.video.update_youtube_data",
 		"erpnext.accounts.doctype.bank_transaction_rule.bank_transaction_rule.scheduler_run_rule_evaluation",
 	],
-	"daily": [],
+	"daily": [
+		"erpnext.stock.services.quality_retest.process_periodic_retests",
+		"erpnext.stock.services.quality_quarantine.remind_pending_quality_inspections",
+	],
 	"daily_long": [],
 	"daily_maintenance": [
 		"erpnext.support.doctype.issue.issue.auto_close_tickets",

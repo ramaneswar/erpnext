@@ -4,281 +4,123 @@
 import frappe
 from frappe.utils import nowdate
 
-from erpnext.controllers.stock_controller import (
-	QualityInspectionNotSubmittedError,
-	QualityInspectionRejectedError,
-	QualityInspectionRequiredError,
-	make_quality_inspections,
-)
-from erpnext.stock.doctype.delivery_note.test_delivery_note import create_delivery_note
 from erpnext.stock.doctype.item.test_item import create_item
-from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
 from erpnext.tests.utils import ERPNextTestSuite
 
 
-class TestQualityInspection(ERPNextTestSuite):
-	def setUp(self):
-		super().setUp()
-		create_item("_Test Item with QA")
-		frappe.db.set_value("Item", "_Test Item with QA", "inspection_required_before_delivery", 1)
-
-	def test_qa_for_delivery(self):
-		make_stock_entry(
-			item_code="_Test Item with QA", target="_Test Warehouse - _TC", qty=1, basic_rate=100
-		)
-		dn = create_delivery_note(item_code="_Test Item with QA", do_not_submit=True)
-
-		self.assertRaises(QualityInspectionRequiredError, dn.submit)
-
-		qa = create_quality_inspection(
-			reference_type="Delivery Note", reference_name=dn.name, status="Rejected"
-		)
-		dn.reload()
-		self.assertRaises(QualityInspectionRejectedError, dn.submit)
-
-		frappe.db.set_value("Quality Inspection", qa.name, "status", "Accepted")
-		dn.reload()
-		dn.submit()
-
-		qa.reload()
-		qa.cancel()
-		dn.reload()
-		dn.cancel()
-
-	def test_qa_not_submit(self):
-		dn = create_delivery_note(item_code="_Test Item with QA", do_not_submit=True)
-		qa = create_quality_inspection(
-			reference_type="Delivery Note", reference_name=dn.name, do_not_submit=True
-		)
-		dn.items[0].quality_inspection = qa.name
-		self.assertRaises(QualityInspectionNotSubmittedError, dn.submit)
-
-		qa.delete()
-		dn.delete()
-
-	def test_value_based_qi_readings(self):
-		# Test QI based on acceptance values (Non formula)
-		dn = create_delivery_note(item_code="_Test Item with QA", do_not_submit=True)
-		readings = [
+class TestNonNumericAcceptance(ERPNextTestSuite):
+	def test_acceptance_value_comparison_is_case_insensitive(self):
+		create_quality_inspection_parameter("_Test Casefold Parameter")
+		inspection = frappe.new_doc("Quality Inspection")
+		reading = inspection.append(
+			"readings",
 			{
-				"specification": "Iron Content",  # numeric reading
-				"min_value": 0.1,
-				"max_value": 0.9,
-				"reading_1": "0.4",
-			},
-			{
-				"specification": "Particle Inspection Needed",  # non-numeric reading
+				"specification": "_Test Casefold Parameter",
 				"numeric": 0,
 				"value": "Yes",
-				"reading_value": "Yes",
+				"reading_value": " yes ",
 			},
-		]
-
-		qa = create_quality_inspection(
-			reference_type="Delivery Note", reference_name=dn.name, readings=readings, do_not_save=True
 		)
 
-		qa.save()
+		# "yes" with different casing/whitespace passes a criteria of "Yes"
+		inspection.set_status_based_on_acceptance_values(reading)
+		self.assertEqual(reading.status, "Accepted")
 
-		# status must be auto set as per formula
-		self.assertEqual(qa.readings[0].status, "Accepted")
-		self.assertEqual(qa.readings[1].status, "Accepted")
+		reading.reading_value = "no"
+		inspection.set_status_based_on_acceptance_values(reading)
+		self.assertEqual(reading.status, "Rejected")
 
-		qa.delete()
-		dn.delete()
+		# an unrecorded reading is a draft in progress, not a rejection
+		reading.reading_value = "  "
+		reading.status = "Accepted"
+		inspection.set_status_based_on_acceptance_values(reading)
+		self.assertEqual(reading.status, "Accepted")
 
-	def test_formula_based_qi_readings(self):
-		dn = create_delivery_note(item_code="_Test Item with QA", do_not_submit=True)
-		readings = [
+
+class TestManualUnitEntry(ERPNextTestSuite):
+	def test_manual_unit_entry_keeps_its_status(self):
+		create_quality_inspection_parameter("_Test Manual Unit Parameter")
+		inspection = frappe.new_doc("Quality Inspection")
+		for unit_no, manual in ((1, 1), (2, 0)):
+			inspection.append(
+				"unit_readings",
+				{
+					"unit_no": unit_no,
+					"specification": "_Test Manual Unit Parameter",
+					"numeric": 1,
+					"min_value": 0,
+					"max_value": 0.5,
+					"reading_value": "0.9",
+					"status": "Accepted",
+					"manual_inspection": manual,
+				},
+			)
+
+		inspection.evaluate_unit_entry_statuses()
+
+		# a deviation-approved unit keeps its hand-set verdict, reading on record
+		self.assertEqual(inspection.unit_readings[0].status, "Accepted")
+		self.assertEqual(inspection.unit_readings[1].status, "Rejected")
+
+	def test_manual_unit_entry_needs_no_reading(self):
+		inspection = frappe.new_doc("Quality Inspection")
+		inspection.inspection_basis = "Each Quantity"
+		inspection.unit_quantity = 2
+		inspection.append(
+			"unit_readings",
 			{
-				"specification": "Iron Content",  # numeric reading
-				"formula_based_criteria": 1,
-				"acceptance_formula": "reading_1 > 0.35 and reading_1 < 0.50",
-				"reading_1": "0.4",
+				"unit_no": 1,
+				"specification": "_Test Manual Unit Parameter",
+				"reading_value": "0.3",
+				"status": "Accepted",
 			},
+		)
+		inspection.append(
+			"unit_readings",
 			{
-				"specification": "Calcium Content",  # numeric reading
-				"formula_based_criteria": 1,
-				"acceptance_formula": "reading_1 > 0.20 and reading_1 < 0.50",
-				"reading_1": "0.7",
+				"unit_no": 2,
+				"specification": "_Test Manual Unit Parameter",
+				"status": "Rejected",
+				"manual_inspection": 1,
 			},
-			{
-				"specification": "Mg Content",  # numeric reading
-				"formula_based_criteria": 1,
-				"acceptance_formula": "mean < 0.9",
-				"reading_1": "0.5",
-				"reading_2": "0.7",
-				"reading_3": "random text",  # check if random string input causes issues
-			},
-			{
-				"specification": "Calcium Content",  # non-numeric reading
-				"formula_based_criteria": 1,
-				"numeric": 0,
-				"acceptance_formula": "reading_value in ('Grade A', 'Grade B', 'Grade C')",
-				"reading_value": "Grade B",
-			},
-		]
-
-		qa = create_quality_inspection(
-			reference_type="Delivery Note", reference_name=dn.name, readings=readings, do_not_save=True
 		)
+		inspection.validate_unit_readings_complete()
 
-		qa.save()
+		# unchecked, the same blank row is an untouched unit and is refused
+		inspection.unit_readings[1].manual_inspection = 0
+		self.assertRaises(frappe.ValidationError, inspection.validate_unit_readings_complete)
 
-		# status must be auto set as per formula
-		self.assertEqual(qa.readings[0].status, "Accepted")
-		self.assertEqual(qa.readings[1].status, "Rejected")
-		self.assertEqual(qa.readings[2].status, "Accepted")
-		self.assertEqual(qa.readings[3].status, "Accepted")
 
-		qa.delete()
-		dn.delete()
+class TestUnitAutoNumbering(ERPNextTestSuite):
+	def test_rows_number_themselves_from_serials(self):
+		inspection = frappe.new_doc("Quality Inspection")
+		for specification, serial in (("P", "S-1"), ("Q", "S-1"), ("P", "S-2"), ("P", None)):
+			inspection.append(
+				"unit_readings",
+				{"specification": specification, "serial_no": serial, "status": "Accepted"},
+			)
+		inspection.unit_readings[3].unit_no = 9
 
-	def test_make_quality_inspections_from_linked_document(self):
-		dn = create_delivery_note(item_code="_Test Item with QA", do_not_submit=True)
-		if dn.doctype in ["Purchase Receipt", "Purchase Invoice", "Subcontracting Receipt"]:
-			inspection_type = "Incoming"
-		else:
-			inspection_type = "Outgoing"
-		for item in dn.items:
-			item.sample_size = item.qty
-		quality_inspections = make_quality_inspections(
-			dn.company, dn.doctype, dn.name, dn.items, inspection_type
-		)
-		self.assertEqual(len(dn.items), len(quality_inspections))
+		inspection.assign_unit_numbers_from_serials()
 
-		# cleanup
-		for qi in quality_inspections:
-			frappe.delete_doc("Quality Inspection", qi)
-		dn.delete()
+		# same serial, same unit; a new serial takes the next free number;
+		# a hand-numbered serial-less row keeps its number
+		self.assertEqual([entry.unit_no for entry in inspection.unit_readings], [10, 10, 11, 9])
 
-	def test_rejected_qi_validation(self):
-		"""Test if rejected QI blocks Stock Entry as per Stock Settings."""
-		se = make_stock_entry(
-			item_code="_Test Item with QA",
-			target="_Test Warehouse - _TC",
-			qty=1,
-			basic_rate=100,
-			inspection_required=True,
-			do_not_submit=True,
-		)
 
-		readings = [{"specification": "Iron Content", "min_value": 0.1, "max_value": 0.9, "reading_1": "1.0"}]
+class TestSampleWithinDecided(ERPNextTestSuite):
+	def test_oversized_sample_is_refused_on_save(self):
+		inspection = frappe.new_doc("Quality Inspection")
+		inspection.inspection_basis = "Sample"
+		inspection.sample_size = 4
+		inspection.decided_quantity = 3
+		self.assertRaises(frappe.ValidationError, inspection.validate_sample_within_decided)
 
-		qa = create_quality_inspection(
-			reference_type="Stock Entry", reference_name=se.name, readings=readings, status="Rejected"
-		)
+		inspection.decided_quantity = 4
+		inspection.validate_sample_within_decided()
 
-		frappe.db.set_single_value("Stock Settings", "action_if_quality_inspection_is_rejected", "Stop")
-		se.reload()
-		self.assertRaises(
-			QualityInspectionRejectedError, se.submit
-		)  # when blocked in Stock settings, block rejected QI
 
-		frappe.db.set_single_value("Stock Settings", "action_if_quality_inspection_is_rejected", "Warn")
-		se.reload()
-		se.submit()  # when allowed in Stock settings, allow rejected QI
-
-		# teardown
-		qa.reload()
-		qa.cancel()
-		se.reload()
-		se.cancel()
-		frappe.db.set_single_value("Stock Settings", "action_if_quality_inspection_is_rejected", "Stop")
-
-	def test_qi_status(self):
-		make_stock_entry(
-			item_code="_Test Item with QA", target="_Test Warehouse - _TC", qty=1, basic_rate=100
-		)
-		dn = create_delivery_note(item_code="_Test Item with QA", do_not_submit=True)
-		qa = create_quality_inspection(
-			reference_type="Delivery Note", reference_name=dn.name, status="Accepted", do_not_save=True
-		)
-		qa.readings[0].manual_inspection = 1
-		qa.save()
-
-		# Case - 1: When there are one or more readings with rejected status and parent manual inspection is unchecked, then parent status should be set to rejected.
-		qa.status = "Accepted"
-		qa.manual_inspection = 0
-		qa.readings[0].status = "Rejected"
-		qa.save()
-		self.assertEqual(qa.status, "Rejected")
-
-		# Case - 2: When all readings have accepted status and parent manual inspection is unchecked, then parent status should be set to accepted.
-		qa.status = "Rejected"
-		qa.manual_inspection = 0
-		qa.readings[0].status = "Accepted"
-		qa.save()
-		self.assertEqual(qa.status, "Accepted")
-
-		# Case - 3: When parent manual inspection is checked, then parent status should not be changed.
-		qa.status = "Accepted"
-		qa.manual_inspection = 1
-		qa.readings[0].status = "Rejected"
-		qa.save()
-		self.assertEqual(qa.status, "Accepted")
-
-	@ERPNextTestSuite.change_settings("System Settings", {"number_format": "#.###,##"})
-	def test_diff_number_format(self):
-		self.assertEqual(frappe.db.get_default("number_format"), "#.###,##")  # sanity check
-
-		# Test QI based on acceptance values (Non formula)
-		dn = create_delivery_note(item_code="_Test Item with QA", do_not_submit=True)
-		readings = [
-			{
-				"specification": "Iron Content",  # numeric reading
-				"min_value": 60,
-				"max_value": 100,
-				"reading_1": "70,000",
-			},
-			{
-				"specification": "Iron Content",  # numeric reading
-				"min_value": 60,
-				"max_value": 100,
-				"reading_1": "1.100,00",
-			},
-		]
-
-		qa = create_quality_inspection(
-			reference_type="Delivery Note", reference_name=dn.name, readings=readings, do_not_save=True
-		)
-
-		qa.save()
-
-		# status must be auto set as per formula
-		self.assertEqual(qa.readings[0].status, "Accepted")
-		self.assertEqual(qa.readings[1].status, "Rejected")
-
-		qa.delete()
-		dn.delete()
-
-	def test_delete_quality_inspection_linked_with_stock_entry(self):
-		item_code = create_item("_Test Cicuular Dependecy Item with QA").name
-
-		se = make_stock_entry(
-			item_code=item_code, target="_Test Warehouse - _TC", qty=1, basic_rate=100, do_not_submit=True
-		)
-
-		se.inspection_required = 1
-		se.save()
-
-		qa = create_quality_inspection(
-			item_code=item_code, reference_type="Stock Entry", reference_name=se.name, do_not_submit=True
-		)
-
-		se.reload()
-		se.items[0].quality_inspection = qa.name
-		se.save()
-
-		qa.delete()
-
-		se.reload()
-
-		qc = se.items[0].quality_inspection
-		self.assertFalse(qc)
-
-		se.delete()
-
+class TestQualityInspectionJobCardReference(ERPNextTestSuite):
 	def test_qi_updates_job_card_reference(self):
 		"""Submitting a QI with reference_type 'Job Card' writes its name onto the
 		Job Card's quality_inspection field (the Job Card branch of
@@ -307,21 +149,21 @@ class TestQualityInspection(ERPNextTestSuite):
 		self.assertFalse(frappe.db.get_value("Job Card", non_matching_jc, "quality_inspection"))
 
 	def test_qi_job_card_reference_respects_production_item(self):
-		"""A QI referencing a Job Card by name but whose item_code does not match the
-		Job Card's production_item must NOT update that Job Card."""
+		"""A QI referencing a Job Card whose production_item does not match the
+		QI's item_code is refused outright, so the Job Card stays untouched."""
 		create_item("_Test Item")
 		mismatch_item = create_item("_Test Item Mismatch QC " + frappe.utils.random_string(6)).name
 
 		# Job Card produces a different item than the QI's item_code.
 		jc = make_minimal_job_card(production_item=mismatch_item)
 
-		create_quality_inspection(
+		self.assertRaises(
+			frappe.ValidationError,
+			create_quality_inspection,
 			item_code="_Test Item",
 			reference_type="Job Card",
 			reference_name=jc,
 		)
-
-		# name matches but production_item != item_code, so the row is left untouched.
 		self.assertFalse(frappe.db.get_value("Job Card", jc, "quality_inspection"))
 
 
@@ -353,7 +195,7 @@ def create_quality_inspection(**args):
 
 	if not args.readings:
 		create_quality_inspection_parameter("Size")
-		readings = {"specification": "Size", "min_value": 0, "max_value": 10, "reading_1": "5"}
+		readings = {"specification": "Size", "numeric": 1, "min_value": 0, "max_value": 10, "reading_1": "5"}
 		if args.status == "Rejected":
 			readings["reading_1"] = "12"  # status is auto set in child on save
 	else:

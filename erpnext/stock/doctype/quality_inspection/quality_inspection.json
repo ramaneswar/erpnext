@@ -18,17 +18,28 @@
   "reference_name",
   "section_break_7",
   "item_code",
-  "item_serial_no",
+  "stock_uom",
+  "serial_no",
   "batch_no",
   "sample_size",
   "column_break1",
   "item_name",
   "description",
-  "bom_no",
   "specification_details",
   "quality_inspection_template",
+  "inspection_basis",
+  "column_break_specification",
   "manual_inspection",
+  "decided_quantity",
+  "unit_quantity",
+  "readings_section",
+  "populate_units_button",
+  "unit_readings",
   "readings",
+  "unit_results_section",
+  "accepted_unit_quantity",
+  "column_break_unit_results",
+  "rejected_unit_quantity",
   "section_break_14",
   "inspected_by",
   "verified_by",
@@ -78,7 +89,7 @@
    "fieldname": "reference_type",
    "fieldtype": "Select",
    "label": "Reference Type",
-   "options": "\nPurchase Receipt\nPurchase Invoice\nSubcontracting Receipt\nDelivery Note\nSales Invoice\nStock Entry\nJob Card",
+   "options": "\nPurchase Receipt\nGoods Inward Note\nPurchase Invoice\nSubcontracting Receipt\nDelivery Note\nSales Invoice\nStock Entry\nJob Card\nQuality Control Lot",
    "reqd": 1
   },
   {
@@ -108,15 +119,25 @@
    "oldfieldtype": "Link",
    "options": "Item",
    "reqd": 1,
-   "search_index": 1
+   "search_index": 1,
+   "set_only_once": 1
   },
   {
-   "fieldname": "item_serial_no",
+   "fetch_from": "item_code.stock_uom",
+   "fieldname": "stock_uom",
    "fieldtype": "Link",
-   "label": "Item Serial No",
+   "label": "Stock UOM",
+   "options": "UOM",
+   "read_only": 1
+  },
+  {
+   "fieldname": "serial_no",
+   "fieldtype": "Small Text",
+   "label": "Serial Nos",
    "oldfieldname": "item_serial_no",
    "oldfieldtype": "Link",
-   "options": "Serial No"
+   "options": "",
+   "description": "Inspected serials, one per line; they set the Sample Size."
   },
   {
    "fieldname": "batch_no",
@@ -127,12 +148,14 @@
    "options": "Batch"
   },
   {
+   "depends_on": "eval:doc.inspection_basis != 'Each Quantity'",
    "fieldname": "sample_size",
    "fieldtype": "Float",
    "label": "Sample Size",
+   "mandatory_depends_on": "eval:doc.inspection_basis != 'Each Quantity' && !doc.manual_inspection",
    "oldfieldname": "sample_size",
    "oldfieldtype": "Currency",
-   "reqd": 1
+   "description": "Derived from the recorded Serial Nos for serialized items."
   },
   {
    "fieldname": "column_break1",
@@ -179,13 +202,6 @@
    "oldfieldtype": "Data"
   },
   {
-   "fieldname": "bom_no",
-   "fieldtype": "Link",
-   "label": "BOM No",
-   "options": "BOM",
-   "read_only": 1
-  },
-  {
    "fieldname": "column_break_17",
    "fieldtype": "Column Break"
   },
@@ -216,12 +232,14 @@
    "options": "Simple"
   },
   {
+   "depends_on": "eval:!doc.manual_inspection",
    "fieldname": "quality_inspection_template",
    "fieldtype": "Link",
    "label": "Quality Inspection Template",
    "options": "Quality Inspection Template"
   },
   {
+   "depends_on": "eval:doc.inspection_basis != 'Each Quantity' && !doc.manual_inspection",
    "fieldname": "readings",
    "fieldtype": "Table",
    "label": "Readings",
@@ -231,10 +249,12 @@
   },
   {
    "default": "Accepted",
+   "description": "Derived from the readings. Check Manual Inspection to set it yourself.",
    "fieldname": "status",
    "fieldtype": "Select",
    "label": "Status",
-   "options": "\nAccepted\nRejected\nCancelled",
+   "options": "\nAccepted\nPartially Accepted\nRejected\nCancelled",
+   "read_only_depends_on": "eval:!doc.manual_inspection",
    "reqd": 1
   },
   {
@@ -242,6 +262,13 @@
    "fieldname": "manual_inspection",
    "fieldtype": "Check",
    "label": "Manual Inspection"
+  },
+  {
+   "description": "Sample: inspect a subset and decide the lot. Each Quantity: every unit records its own readings.",
+   "fieldname": "inspection_basis",
+   "fieldtype": "Select",
+   "label": "Inspection Basis",
+   "options": "\nSample\nEach Quantity"
   },
   {
    "fieldname": "child_row_reference",
@@ -271,6 +298,65 @@
    "fieldtype": "Link",
    "label": "Letter Head",
    "options": "Letter Head"
+  },
+  {
+   "depends_on": "eval:doc.inspection_basis == 'Each Quantity' && !doc.manual_inspection",
+   "description": "Units inspected — one set of readings per unit below.",
+   "fieldname": "unit_quantity",
+   "fieldtype": "Int",
+   "label": "Unit Quantity"
+  },
+  {
+   "depends_on": "eval:doc.docstatus === 0 && doc.inspection_basis === 'Each Quantity' && !doc.manual_inspection && doc.quality_inspection_template",
+   "fieldname": "populate_units_button",
+   "fieldtype": "Button",
+   "label": "Populate Units"
+  },
+  {
+   "depends_on": "eval:doc.inspection_basis == 'Each Quantity' && !doc.manual_inspection",
+   "fieldname": "unit_readings",
+   "fieldtype": "Table",
+   "label": "Unit Readings",
+   "options": "Quality Inspection Reading Entry"
+  },
+  {
+   "depends_on": "eval:doc.inspection_basis == 'Each Quantity' && !doc.manual_inspection",
+   "fieldname": "accepted_unit_quantity",
+   "fieldtype": "Int",
+   "label": "Accepted Unit Quantity",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.inspection_basis == 'Each Quantity' && !doc.manual_inspection",
+   "fieldname": "rejected_unit_quantity",
+   "fieldtype": "Int",
+   "label": "Rejected Unit Quantity",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:['Quality Control Lot', 'Goods Inward Note'].includes(doc.reference_type) && (doc.inspection_basis != 'Each Quantity' || doc.manual_inspection)",
+   "description": "How much of the stock this verdict decides; defaults to everything still undecided.",
+   "fieldname": "decided_quantity",
+   "fieldtype": "Float",
+   "label": "Decided Quantity"
+  },
+  {
+   "fieldname": "column_break_specification",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "readings_section",
+   "fieldtype": "Section Break",
+   "depends_on": "eval:!doc.manual_inspection"
+  },
+  {
+   "fieldname": "unit_results_section",
+   "fieldtype": "Section Break",
+   "depends_on": "eval:doc.inspection_basis == 'Each Quantity' && !doc.manual_inspection"
+  },
+  {
+   "fieldname": "column_break_unit_results",
+   "fieldtype": "Column Break"
   }
  ],
  "icon": "fa fa-search",
@@ -278,7 +364,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2025-12-24 15:21:03.240008",
+ "modified": "2026-06-12 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Stock",
  "name": "Quality Inspection",

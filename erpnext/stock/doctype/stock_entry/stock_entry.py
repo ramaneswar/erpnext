@@ -48,6 +48,7 @@ from .services.material_transfer import (
 	MaterialTransferForManufactureStockEntry,
 	MaterialTransferStockEntry,
 )
+from .services.quality_control_release import QualityControlReleaseStockEntry
 from .services.serial_batch import StockEntrySABB
 from .services.subcontracting import SendToSubcontractorStockEntry
 
@@ -98,7 +99,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 		fg_completed_qty: DF.Float
 		from_bom: DF.Check
 		from_warehouse: DF.Link | None
-		inspection_required: DF.Check
 		is_additional_transfer_entry: DF.Check
 		is_opening: DF.Literal["No", "Yes"]
 		is_return: DF.Check
@@ -111,8 +111,18 @@ class StockEntry(StockController, SubcontractingInwardController):
 		pick_list: DF.Link | None
 		posting_date: DF.Date | None
 		posting_time: DF.Time | None
+		quality_status: DF.Literal[
+			"",
+			"Under Inspection",
+			"Awaiting Release",
+			"Partially Released",
+			"Released",
+			"Rejected",
+			"Inspection Completed",
+		]
 		process_loss_percentage: DF.Percent
 		process_loss_qty: DF.Float
+		quality_control_lot: DF.Link | None
 		project: DF.Link | None
 		purchase_receipt_no: DF.Link | None
 		purpose: DF.Literal[
@@ -129,6 +139,7 @@ class StockEntry(StockController, SubcontractingInwardController):
 			"Return Raw Material to Customer",
 			"Subcontracting Delivery",
 			"Subcontracting Return",
+			"Quality Control Release",
 		]
 		remarks: DF.Text | None
 		sales_invoice_no: DF.Link | None
@@ -204,6 +215,7 @@ class StockEntry(StockController, SubcontractingInwardController):
 			"Send to Subcontractor": SendToSubcontractorStockEntry,
 			"Material Issue": MaterialIssueStockEntry,
 			"Material Receipt": MaterialReceiptStockEntry,
+			"Quality Control Release": QualityControlReleaseStockEntry,
 		}
 
 		self.purpose_cls = purpose_map.get(self.purpose)
@@ -350,6 +362,11 @@ class StockEntry(StockController, SubcontractingInwardController):
 		self.update_cost_in_project()
 		self.update_quality_inspection()
 		super().on_submit_subcontracting_inward()
+		self.process_quality_control()
+
+	def before_cancel(self):
+		super().before_cancel()
+		self.validate_quality_control_cancel()
 
 	def on_cancel(self):
 		if self.purpose_cls and hasattr(self.purpose_cls, "on_cancel"):
@@ -385,6 +402,7 @@ class StockEntry(StockController, SubcontractingInwardController):
 		self.delete_auto_created_batches()
 		self.delete_linked_stock_entry()
 		super().on_cancel_subcontracting_inward()
+		self.cancel_quality_control()
 
 	def on_update(self):
 		super().on_update()
@@ -1055,6 +1073,7 @@ class StockEntry(StockController, SubcontractingInwardController):
 					"Material Transfer",
 					"Send to Subcontractor",
 					"Material Transfer for Manufacture",
+					"Quality Control Release",
 				]
 
 				if self.purpose in allowed_types and d.serial_and_batch_bundle and self.docstatus == 1:
@@ -1487,19 +1506,18 @@ class StockEntry(StockController, SubcontractingInwardController):
 				item.validate_batch()
 
 	def update_quality_inspection(self):
-		if self.inspection_required:
-			reference_type = reference_name = ""
-			if self.docstatus == 1:
-				reference_name = self.name
-				reference_type = "Stock Entry"
+		reference_type = reference_name = ""
+		if self.docstatus == 1:
+			reference_name = self.name
+			reference_type = "Stock Entry"
 
-			for d in self.items:
-				if d.quality_inspection:
-					frappe.db.set_value(
-						"Quality Inspection",
-						d.quality_inspection,
-						{"reference_type": reference_type, "reference_name": reference_name},
-					)
+		for d in self.items:
+			if d.quality_inspection:
+				frappe.db.set_value(
+					"Quality Inspection",
+					d.quality_inspection,
+					{"reference_type": reference_type, "reference_name": reference_name},
+				)
 
 	def update_subcontracting_order_status(self):
 		if self.subcontracting_order and self.purpose in ["Send to Subcontractor", "Material Transfer"]:
