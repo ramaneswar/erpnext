@@ -1,10 +1,12 @@
 # Copyright (c) 2026, Frappe Technologies Pvt. Ltd. and contributors
 # For license information, please see license.txt
 
+import json
+
 import frappe
 from frappe.model.document import Document
 from frappe.query_builder import Order
-from frappe.utils import cint, flt, now
+from frappe.utils import cint, flt, now, parse_json
 
 LOCATION_KEY_FIELDS = ("item_code", "warehouse", "serial_no", "batch_no")
 
@@ -173,10 +175,14 @@ def delete_draft_ledgers(voucher_type, voucher_no, voucher_detail_no, warehouse)
 
 
 def reconcile_draft_ledgers(sle):
+	# A Stock Reconciliation can pre-create drafts for both its reversal and new-state legs
+	# under the same voucher tuple, so matching/cleanup here must stay scoped to this SLE's
+	# own direction or it risks reconciling (and then discarding) the other leg's draft.
+	is_outward = 1 if flt(sle.get("actual_qty")) < 0 else 0
 	entries = get_serial_batch_details(sle)
 	matched = set()
 	for entry in entries:
-		name = get_matching_draft_ledger(sle, entry)
+		name = get_matching_draft_ledger(sle, entry, is_outward)
 		if name:
 			update_draft_valuation(name, entry)
 			matched.add(name)
@@ -185,17 +191,19 @@ def reconcile_draft_ledgers(sle):
 			frappe.db.bulk_insert(
 				"Stock Location Ledger", list(SLL_INSERT_FIELDS), values, ignore_duplicates=True
 			)
+			matched.add(values[0][0])
 
-	remove_unmatched_draft_ledgers(sle, matched)
+	remove_unmatched_draft_ledgers(sle, matched, is_outward)
 
 
-def get_matching_draft_ledger(sle, entry):
+def get_matching_draft_ledger(sle, entry, is_outward):
 	filters = {
 		"voucher_type": sle.get("voucher_type"),
 		"voucher_no": sle.get("voucher_no"),
 		"voucher_detail_no": sle.get("voucher_detail_no"),
 		"warehouse": sle.get("warehouse"),
 		"docstatus": 0,
+		"is_outward": is_outward,
 		"serial_no": entry.get("serial_no") or ["is", "not set"],
 		"batch_no": entry.get("batch_no") or ["is", "not set"],
 	}
@@ -219,59 +227,271 @@ def update_draft_valuation(name, entry):
 	)
 
 
-def resync_location_ledger_valuation(sle):
-	"""A repost (Landed Cost Voucher, a backdated entry, or a manual Repost Item Valuation)
-	recomputes this SLE's bundle rate without recreating the SLE, so the submitted ledger
-	rows made at posting time never see the correction. Sync their valuation from the bundle;
-	qty is never touched here since a repost must not rewrite physical quantities."""
-	bundle = sle.get("serial_and_batch_bundle")
-	if not bundle:
+def get_voucher_child_table(voucher_type):
+	parent_child_map = {
+		"Asset Capitalization": "Asset Capitalization Stock Item",
+		"Asset Repair": "Asset Repair Consumed Item",
+		"Quotation": "Packed Item",
+		"Stock Entry": "Stock Entry Detail",
+	}
+	return parent_child_map.get(voucher_type, f"{voucher_type} Item")
+
+
+def get_return_against(voucher_type, voucher_no):
+	if voucher_type not in (
+		"Delivery Note",
+		"Sales Invoice",
+		"Purchase Invoice",
+		"Purchase Receipt",
+		"POS Invoice",
+		"Subcontracting Receipt",
+	):
+		return None
+
+	voucher_details = frappe.db.get_value(
+		voucher_type, voucher_no, ["is_return", "return_against"], as_dict=True
+	)
+	if voucher_details and voucher_details.is_return and voucher_details.return_against:
+		return voucher_details.return_against
+
+	return None
+
+
+def resolve_bundle_valuation(sle, prev_sle=None, is_outward=None):
+	"""SLL-native replacement for Serial and Batch Bundle.set_incoming_rate/calculate_qty_and_amount:
+	corrects each entry's incoming_rate/stock_value_difference/stock_queue in place on the Stock
+	Location Ledger rows already created for this voucher (creation now always runs before
+	valuation, so this works identically for the current posting and for a later repost), then
+	returns the aggregate totals a valuation repost needs. Qty is never touched here — a repost
+	must not rewrite physical quantities."""
+	entries = get_voucher_entries(
+		sle.get("voucher_type"),
+		sle.get("voucher_no"),
+		sle.get("voucher_detail_no"),
+		sle.get("warehouse"),
+		fields=[
+			"name",
+			"serial_no",
+			"batch_no",
+			"qty",
+			"incoming_rate",
+			"stock_value_difference",
+			"stock_queue",
+		],
+		item_code=sle.get("item_code"),
+		is_outward=is_outward,
+	)
+	if not entries:
+		return 0.0, 0.0, 0.0
+
+	return_against = get_return_against(sle.get("voucher_type"), sle.get("voucher_no"))
+	if return_against:
+		set_return_entry_valuation(sle, entries, return_against, prev_sle)
+	else:
+		set_inward_entry_valuation(sle, entries, prev_sle)
+
+	return summarize_entry_valuation(entries)
+
+
+def summarize_entry_valuation(entries):
+	total_amount = sum(flt(entry.get("qty")) * flt(entry.get("incoming_rate")) for entry in entries)
+	total_qty = sum(flt(entry.get("qty")) for entry in entries)
+	avg_rate = total_amount / total_qty if total_qty else 0.0
+	return total_amount, total_qty, avg_rate
+
+
+def set_return_entry_valuation(sle, entries, return_against, prev_sle=None):
+	from erpnext.controllers.sales_and_purchase_return import get_warehouses_for_return
+	from erpnext.stock.utils import get_valuation_method
+	from erpnext.stock.valuation import FIFOValuation
+
+	voucher_type = sle.get("voucher_type")
+	field = {
+		"Sales Invoice": "sales_invoice_item",
+		"Purchase Invoice": "purchase_invoice_item",
+		"Delivery Note": "dn_detail",
+		"Purchase Receipt": "purchase_receipt_item",
+	}.get(voucher_type)
+
+	return_against_detail_no = None
+	if field and sle.get("voucher_detail_no"):
+		return_against_detail_no = frappe.db.get_value(
+			get_voucher_child_table(voucher_type), sle.get("voucher_detail_no"), field
+		)
+
+	return_warehouse = None
+	if voucher_type in ("Purchase Receipt", "Purchase Invoice"):
+		warehouses = get_warehouses_for_return(voucher_type, return_against_detail_no)
+		if sle.get("warehouse") in warehouses:
+			return_warehouse = sle.get("warehouse")
+
+	original_entries = get_serial_batch_valuation_details(
+		voucher_type, return_against, return_against_detail_no, return_warehouse, sle.get("item_code")
+	)
+	serial_rates = {e.serial_no: e.incoming_rate for e in original_entries if e.serial_no}
+	batch_rates = {}
+	for e in original_entries:
+		if e.batch_no and e.batch_no not in batch_rates:
+			batch_rates[e.batch_no] = e.incoming_rate
+
+	if not (serial_rates or batch_rates):
+		set_inward_entry_valuation(sle, entries, None)
 		return
 
-	for entry in get_bundle_entry_details(bundle):
-		name = get_matching_submitted_ledger(sle, entry)
-		if name:
-			update_ledger_rate(name, entry)
+	has_serial_no = any(entry.get("serial_no") for entry in entries)
+	valuation_method = get_valuation_method(sle.get("item_code"), sle.get("company"))
+
+	non_batchwise_batches = []
+	stock_queue = []
+	if not has_serial_no and valuation_method == "FIFO":
+		non_batchwise_batches = frappe.get_all(
+			"Batch",
+			filters={
+				"name": ("in", [e.get("batch_no") for e in entries if e.get("batch_no")]),
+				"use_batchwise_valuation": 0,
+			},
+			pluck="name",
+		)
+		if non_batchwise_batches and prev_sle and prev_sle.get("stock_queue"):
+			stock_queue = parse_json(prev_sle.get("stock_queue"))
+
+	for entry in entries:
+		if entry.get("serial_no"):
+			rate = serial_rates.get(entry.get("serial_no"))
+		else:
+			rate = batch_rates.get(entry.get("batch_no"))
+
+		entry["incoming_rate"] = flt(rate)
+		entry["stock_value_difference"] = flt(entry.get("qty")) * flt(rate)
+
+		if non_batchwise_batches and entry.get("batch_no") in non_batchwise_batches and rate is not None:
+			qty = flt(entry.get("qty"))
+			if qty > 0:
+				stock_queue.append([qty, entry["incoming_rate"]])
+			elif qty < 0:
+				fifo_state = FIFOValuation(stock_queue)
+				fifo_state.remove_stock(qty=abs(qty))
+				stock_queue = fifo_state.state
+			entry["stock_queue"] = json.dumps(stock_queue)
+
+	update_ledger_valuation(entries)
 
 
-def get_matching_submitted_ledger(sle, entry):
-	# A Stock Reconciliation posts a reversal leg and a new-state leg for the same voucher
-	# tuple (differing only by direction), so is_outward must discriminate the match too —
-	# otherwise this can silently overwrite the other leg's row instead of its own.
-	filters = {
-		"voucher_type": sle.get("voucher_type"),
-		"voucher_no": sle.get("voucher_no"),
-		"voucher_detail_no": sle.get("voucher_detail_no"),
-		"warehouse": sle.get("warehouse"),
-		"docstatus": 1,
-		"is_outward": cint(entry.get("is_outward")),
-		"serial_no": entry.get("serial_no") or ["is", "not set"],
-		"batch_no": entry.get("batch_no") or ["is", "not set"],
-	}
-	return frappe.db.get_value("Stock Location Ledger", filters, "name")
+def set_inward_entry_valuation(sle, entries, prev_sle):
+	from erpnext.stock.serial_batch_bundle import is_rejected
+	from erpnext.stock.utils import get_valuation_method
+
+	voucher_type = sle.get("voucher_type")
+	valuation_method = get_valuation_method(sle.get("item_code"), sle.get("company"))
+
+	valuation_field = "valuation_rate"
+	if voucher_type in ("Sales Invoice", "Delivery Note", "Quotation"):
+		valuation_field = "incoming_rate"
+	if voucher_type == "POS Invoice":
+		valuation_field = "rate"
+
+	child_table = get_voucher_child_table(voucher_type)
+	if voucher_type == "Subcontracting Receipt":
+		if not sle.get("voucher_detail_no"):
+			return
+		valuation_field = "rate"
+		if frappe.db.exists("Subcontracting Receipt Supplied Item", sle.get("voucher_detail_no")):
+			child_table = "Subcontracting Receipt Supplied Item"
+		else:
+			child_table = "Subcontracting Receipt Item"
+
+	rate = None
+	if sle.get("voucher_detail_no") and sle.get("voucher_no"):
+		rate = frappe.db.get_value(child_table, sle.get("voucher_detail_no"), valuation_field)
+
+	is_packed_item = False
+	if rate is None and child_table in ("Delivery Note Item", "Sales Invoice Item"):
+		rate = frappe.db.get_value(
+			"Packed Item",
+			{"parent_detail_docname": sle.get("voucher_detail_no"), "item_code": sle.get("item_code")},
+			"incoming_rate",
+		)
+		if rate is None:
+			rate = frappe.db.get_value("Packed Item", sle.get("voucher_detail_no"), "incoming_rate")
+		if rate is not None:
+			is_packed_item = True
+
+	stock_queue = []
+	batches = frappe.get_all(
+		"Batch",
+		filters={
+			"name": ("in", [e.get("batch_no") for e in entries if e.get("batch_no")]),
+			"use_batchwise_valuation": 0,
+		},
+		pluck="name",
+	)
+	if batches and valuation_method == "FIFO" and prev_sle and prev_sle.get("stock_queue"):
+		stock_queue = parse_json(prev_sle.get("stock_queue")) or []
+
+	set_valuation_rate_for_rejected_materials = frappe.db.get_single_value(
+		"Buying Settings", "set_valuation_rate_for_rejected_materials"
+	)
+	rejected_entry = is_rejected(voucher_type, sle.get("voucher_detail_no"), sle.get("warehouse"))
+	precision = frappe.get_precision("Stock Location Ledger", "incoming_rate")
+
+	for entry in entries:
+		fifo_batch_wise_val = not (valuation_method == "FIFO" and entry.get("batch_no") in batches)
+
+		if rejected_entry and not set_valuation_rate_for_rejected_materials:
+			entry_rate = 0.0
+		elif (
+			flt(entry.get("incoming_rate"), precision) == flt(rate, precision)
+			and not stock_queue
+			and fifo_batch_wise_val
+			and entry.get("qty")
+			and entry.get("stock_value_difference")
+		):
+			continue
+		else:
+			entry_rate = rate
+
+		if is_packed_item and entry.get("incoming_rate"):
+			entry_rate = entry.get("incoming_rate")
+
+		entry["incoming_rate"] = flt(entry_rate)
+		if entry.get("qty"):
+			entry["stock_value_difference"] = flt(entry.get("qty")) * entry["incoming_rate"]
+
+		if (
+			valuation_method == "FIFO"
+			and entry.get("batch_no") in batches
+			and entry["incoming_rate"] is not None
+		):
+			stock_queue.append([entry.get("qty"), entry["incoming_rate"]])
+			entry["stock_queue"] = json.dumps(stock_queue)
+
+	update_ledger_valuation(entries)
 
 
-def update_ledger_rate(name, entry):
-	frappe.db.set_value(
-		"Stock Location Ledger",
-		name,
-		{
+def update_ledger_valuation(entries):
+	# The Serial and Batch Bundle document still gets created alongside SLL in this phase, and
+	# stays what other, not-yet-migrated code (and the doctype's own UI) reads directly - e.g.
+	# Serial and Batch Bundle.avg_rate. Mirror every correction there too so it never goes stale
+	# while it's still a live, user-facing document.
+	for entry in entries:
+		values = {
 			"incoming_rate": flt(entry.get("incoming_rate")),
-			"outgoing_rate": flt(entry.get("outgoing_rate")),
 			"stock_value_difference": flt(entry.get("stock_value_difference")),
 			"stock_queue": entry.get("stock_queue"),
-		},
-		update_modified=False,
-	)
+		}
+		frappe.db.set_value("Stock Location Ledger", entry.get("name"), values, update_modified=False)
+		if frappe.db.exists("Serial and Batch Entry", entry.get("name")):
+			frappe.db.set_value("Serial and Batch Entry", entry.get("name"), values, update_modified=False)
 
 
-def remove_unmatched_draft_ledgers(sle, matched):
+def remove_unmatched_draft_ledgers(sle, matched, is_outward):
 	filters = {
 		"voucher_type": sle.get("voucher_type"),
 		"voucher_no": sle.get("voucher_no"),
 		"voucher_detail_no": sle.get("voucher_detail_no"),
 		"warehouse": sle.get("warehouse"),
 		"docstatus": 0,
+		"is_outward": is_outward,
 	}
 	if matched:
 		filters["name"] = ["not in", list(matched)]
@@ -280,7 +500,13 @@ def remove_unmatched_draft_ledgers(sle, matched):
 
 
 def get_voucher_entries(
-	voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, fields=None, item_code=None
+	voucher_type,
+	voucher_no,
+	voucher_detail_no=None,
+	warehouse=None,
+	fields=None,
+	item_code=None,
+	is_outward=None,
 ):
 	table = frappe.qb.DocType("Stock Location Ledger")
 	query = (
@@ -300,6 +526,11 @@ def get_voucher_entries(
 		query = query.where(table.warehouse == warehouse)
 	if item_code:
 		query = query.where(table.item_code == item_code)
+	# A Stock Reconciliation posts a reversal leg and a new-state leg for the same voucher
+	# tuple (differing only by direction), so callers identifying "this leg's own rows" must
+	# pass is_outward to discriminate — otherwise the two legs' rows get mixed together.
+	if is_outward is not None:
+		query = query.where(table.is_outward == cint(is_outward))
 
 	for field in fields or ["name"]:
 		query = query.select(table[field])
@@ -344,7 +575,7 @@ def get_batches_for_voucher(voucher_type, voucher_no, voucher_detail_no=None, wa
 
 
 def get_serial_batch_valuation_details(
-	voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, item_code=None
+	voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, item_code=None, is_outward=None
 ):
 	"""Serial/batch valuation rows shaped like stock_ledger.get_serial_from_sabb
 	(serial_no, batch_no, name, qty, incoming_rate), sourced from Stock Location Ledger.
@@ -356,6 +587,7 @@ def get_serial_batch_valuation_details(
 		warehouse,
 		fields=["serial_no", "batch_no", "name", "qty", "incoming_rate"],
 		item_code=item_code,
+		is_outward=is_outward,
 	)
 
 

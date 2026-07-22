@@ -32,8 +32,9 @@ from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle impor
 	get_auto_batch_nos,
 )
 from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+	get_voucher_entries,
 	make_stock_location_ledgers_from_sle,
-	resync_location_ledger_valuation,
+	resolve_bundle_valuation,
 )
 from erpnext.stock.doctype.stock_reservation_entry.stock_reservation_entry import (
 	get_sre_reserved_batch_nos_details,
@@ -163,13 +164,13 @@ def make_sl_entries(sl_entries, allow_negative_stock=False, via_landed_cost_vouc
 			if is_stock_item:
 				bin_name = get_or_make_bin(args.get("item_code"), args.get("warehouse"))
 				args.reserved_stock = flt(frappe.db.get_value("Bin", bin_name, "reserved_stock"))
+				# Runs before repost_current_voucher so the ledger rows already exist when
+				# calculate_valuation_for_serial_batch_bundle runs; valuation then corrects
+				# those rows in place the same way it corrects them on a later repost.
+				make_stock_location_ledgers_from_sle(sle_doc)
 				repost_current_voucher(
 					args, allow_negative_stock, via_landed_cost_voucher, cancelled=cancelled
 				)
-				# Runs after repost_current_voucher so an inward leg's post-hoc valuation
-				# correction (calculate_valuation_for_serial_batch_bundle rewriting the
-				# bundle's rate/qty) is already settled when the ledger reads the bundle.
-				make_stock_location_ledgers_from_sle(sle_doc)
 				update_bin_qty(bin_name, args)
 			else:
 				make_stock_location_ledgers_from_sle(sle_doc)
@@ -1250,7 +1251,19 @@ class update_entries_after:
 				self.wh_data.valuation_rate = self.get_fallback_rate(sle)
 
 	def calculate_valuation_for_serial_batch_bundle(self, sle):
-		if not frappe.db.exists("Serial and Batch Bundle", sle.serial_and_batch_bundle):
+		# A Stock Reconciliation posts a reversal leg and a new-state leg sharing the same
+		# voucher tuple, differing only by direction - every lookup below must discriminate
+		# by is_outward or it risks mixing the two legs' rows together.
+		is_outward = 1 if sle.actual_qty < 0 else 0
+
+		if not get_voucher_entries(
+			sle.voucher_type,
+			sle.voucher_no,
+			sle.voucher_detail_no,
+			sle.warehouse,
+			item_code=sle.item_code,
+			is_outward=is_outward,
+		):
 			return
 
 		if sle.actual_qty < 0 and (
@@ -1259,28 +1272,42 @@ class update_entries_after:
 		):
 			doc = frappe._dict({})
 			self.update_serial_batch_no_valuation(sle, doc, prev_sle=self.wh_data)
+			total_amount = doc.total_amount
 		else:
-			doc = frappe.get_doc("Serial and Batch Bundle", sle.serial_and_batch_bundle)
-			doc.set_incoming_rate(
-				save=True, allow_negative_stock=self.allow_negative_stock, prev_sle=self.wh_data
+			total_amount, total_qty, avg_rate = resolve_bundle_valuation(
+				sle, prev_sle=self.wh_data, is_outward=is_outward
 			)
-			doc.calculate_qty_and_amount(save=True)
-			resync_location_ledger_valuation(sle)
+			# Serial and Batch Bundle still gets created alongside SLL in this phase, and stays
+			# what not-yet-migrated readers see (e.g. Serial and Batch Bundle.avg_rate) - keep
+			# its aggregate fields in sync too.
+			frappe.db.set_value(
+				"Serial and Batch Bundle",
+				sle.serial_and_batch_bundle,
+				{"total_qty": total_qty, "avg_rate": avg_rate, "total_amount": total_amount},
+				update_modified=False,
+			)
 
 		if stock_queue := frappe.get_all(
-			"Serial and Batch Entry",
-			filters={"parent": sle.serial_and_batch_bundle, "stock_queue": ("is", "set")},
+			"Stock Location Ledger",
+			filters={
+				"voucher_type": sle.voucher_type,
+				"voucher_no": sle.voucher_no,
+				"voucher_detail_no": sle.voucher_detail_no,
+				"warehouse": sle.warehouse,
+				"item_code": sle.item_code,
+				"is_outward": is_outward,
+				"stock_queue": ("is", "set"),
+			},
 			pluck="stock_queue",
 			order_by="idx desc",
 			limit=1,
 		):
 			self.wh_data.stock_queue = json.loads(stock_queue[0]) if stock_queue else []
 
-		self.wh_data.stock_value = round_off_if_near_zero(self.wh_data.stock_value + doc.total_amount)
-		# Replay the immutable qty recorded on the SLE at submission, not the bundle's recomputed
-		# total_qty. A valuation repost must never rewrite physical quantities; if the bundle's child
-		# rows were edited after submission, doc.total_qty would silently corrupt qty_after_transaction
-		# (and every downstream balance). sle.actual_qty is the frozen movement for this entry.
+		self.wh_data.stock_value = round_off_if_near_zero(self.wh_data.stock_value + total_amount)
+		# Replay the immutable qty recorded on the SLE at submission, never a recomputed entry
+		# total. A valuation repost must never rewrite physical quantities; sle.actual_qty is the
+		# frozen movement for this entry.
 		self.wh_data.qty_after_transaction += flt(sle.actual_qty, self.flt_precision)
 		if flt(self.wh_data.qty_after_transaction, self.flt_precision):
 			self.wh_data.valuation_rate = flt(self.wh_data.stock_value, self.flt_precision) / flt(
@@ -1294,7 +1321,12 @@ class update_entries_after:
 		from erpnext.stock.serial_batch_bundle import BatchNoValuation, SerialNoValuation
 
 		sabb_data = get_serial_batch_valuation_details(
-			sle.voucher_type, sle.voucher_no, sle.voucher_detail_no, sle.warehouse, sle.item_code
+			sle.voucher_type,
+			sle.voucher_no,
+			sle.voucher_detail_no,
+			sle.warehouse,
+			sle.item_code,
+			is_outward=1,
 		) or get_serial_from_sabb(sle.serial_and_batch_bundle)
 		if not sabb_data:
 			doc.update({"total_amount": 0.0, "total_qty": 0.0, "avg_rate": 0.0})
@@ -1341,11 +1373,15 @@ class update_entries_after:
 				values_to_update["stock_queue"] = d.stock_queue
 
 			frappe.db.set_value(
-				"Serial and Batch Entry",
+				"Stock Location Ledger",
 				d.name,
 				values_to_update,
 				update_modified=False,
 			)
+			# Serial and Batch Bundle still gets created alongside SLL in this phase, and stays
+			# what not-yet-migrated readers see - keep its child row in sync too.
+			if frappe.db.exists("Serial and Batch Entry", d.name):
+				frappe.db.set_value("Serial and Batch Entry", d.name, values_to_update, update_modified=False)
 
 		if total_qty:
 			avg_rate = tot_amt / total_qty
@@ -1358,16 +1394,13 @@ class update_entries_after:
 			}
 		)
 
-		frappe.db.set_value(
-			"Serial and Batch Bundle",
-			sle.serial_and_batch_bundle,
-			{
-				"total_qty": total_qty,
-				"avg_rate": avg_rate,
-				"total_amount": tot_amt,
-			},
-			update_modified=False,
-		)
+		if sle.serial_and_batch_bundle:
+			frappe.db.set_value(
+				"Serial and Batch Bundle",
+				sle.serial_and_batch_bundle,
+				{"total_qty": total_qty, "avg_rate": avg_rate, "total_amount": tot_amt},
+				update_modified=False,
+			)
 
 		for key in ("serial_nos", "batch_nos"):
 			if key in sle:
