@@ -2890,6 +2890,48 @@ class TestDeliveryNote(ERPNextTestSuite):
 						serial_batch_map[row.item_code].batch_no_valuation[entry.batch_no],
 					)
 
+	def test_sales_return_packed_items_create_submitted_location_ledgers(self):
+		from erpnext.selling.doctype.product_bundle.test_product_bundle import make_product_bundle
+		from erpnext.stock.doctype.delivery_note.mapper import make_sales_return
+		from erpnext.stock.doctype.item.test_item import make_item
+
+		suffix = frappe.generate_hash(length=6).upper()
+		serial_item = make_item(
+			f"_SLL Packed Serial {suffix}",
+			{"is_stock_item": 1, "has_serial_no": 1, "serial_no_series": f"SLLPS-{suffix}-.#####"},
+		).name
+		batch_item = make_item(
+			f"_SLL Packed Batch {suffix}",
+			{
+				"is_stock_item": 1,
+				"has_batch_no": 1,
+				"create_new_batch": 1,
+				"batch_number_series": f"SLLPB-{suffix}-.#####",
+			},
+		).name
+		service_item = make_item(f"_SLL Packed Service {suffix}", {"is_stock_item": 0}).name
+
+		for item in (serial_item, batch_item):
+			make_stock_entry(item=item, target="_Test Warehouse - _TC", qty=5, rate=100)
+
+		make_product_bundle(service_item, [serial_item, batch_item])
+		dn = create_delivery_note(item_code=service_item, warehouse="_Test Warehouse - _TC", qty=5)
+
+		ret = make_sales_return(dn.name)
+		ret.items[0].qty = -2
+		ret.submit()
+
+		for item in (serial_item, batch_item):
+			filters = {"voucher_no": ret.name, "item_code": item}
+			self.assertTrue(
+				frappe.db.count("Stock Location Ledger", {**filters, "docstatus": 1}),
+				msg=f"{item} return has no submitted Stock Location Ledger rows",
+			)
+			self.assertFalse(
+				frappe.db.count("Stock Location Ledger", {**filters, "docstatus": 0}),
+				msg=f"{item} return left orphaned draft Stock Location Ledger rows",
+			)
+
 	def test_negative_stock_with_higher_precision(self):
 		original_flt_precision = frappe.db.get_default("float_precision")
 		frappe.db.set_single_value("System Settings", "float_precision", 7)

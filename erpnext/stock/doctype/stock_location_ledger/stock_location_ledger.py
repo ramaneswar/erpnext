@@ -45,6 +45,8 @@ def make_stock_location_ledgers_from_sle(sle):
 		cancel_stock_location_ledgers(sle.get("voucher_type"), sle.get("voucher_no"))
 		return
 
+	adopt_orphan_draft_ledgers(sle)
+
 	if draft_ledgers_exist(sle):
 		reconcile_draft_ledgers(sle)
 		submit_stock_location_ledgers(
@@ -55,6 +57,29 @@ def make_stock_location_ledgers_from_sle(sle):
 		)
 	else:
 		create_stock_location_ledgers(sle)
+
+
+def adopt_orphan_draft_ledgers(sle):
+	"""A draft emitted from the bundle can carry a stale voucher_detail_no/warehouse — e.g. a
+	packed row that make_packing_list regenerated after the bundle was pinned to it. The draft
+	shares its name with the bundle entry, so re-point drafts by name onto this SLE, letting the
+	normal reconcile+submit path adopt them instead of orphaning them under a dead detail no."""
+	bundle = sle.get("serial_and_batch_bundle")
+	if not bundle:
+		return
+
+	names = [entry.name for entry in get_bundle_entry_details(bundle) if entry.get("name")]
+	if not names:
+		return
+
+	table = frappe.qb.DocType("Stock Location Ledger")
+	(
+		frappe.qb.update(table)
+		.set(table.voucher_detail_no, sle.get("voucher_detail_no"))
+		.set(table.warehouse, sle.get("warehouse"))
+		.where((table.name.isin(names)) & (table.docstatus == 0))
+		.run()
+	)
 
 
 def draft_ledgers_exist(sle):
