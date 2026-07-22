@@ -150,7 +150,6 @@ def make_sl_entries(sl_entries, allow_negative_stock=False, via_landed_cost_vouc
 
 			if sle.get("actual_qty") or sle.get("voucher_type") == "Stock Reconciliation":
 				sle_doc = make_entry(sle, allow_negative_stock, via_landed_cost_voucher)
-				make_stock_location_ledgers_from_sle(sle_doc)
 
 			args = sle_doc.as_dict()
 			args["posting_datetime"] = get_combine_datetime(args.posting_date, args.posting_time)
@@ -166,8 +165,13 @@ def make_sl_entries(sl_entries, allow_negative_stock=False, via_landed_cost_vouc
 				repost_current_voucher(
 					args, allow_negative_stock, via_landed_cost_voucher, cancelled=cancelled
 				)
+				# Runs after repost_current_voucher so an inward leg's post-hoc valuation
+				# correction (calculate_valuation_for_serial_batch_bundle rewriting the
+				# bundle's rate/qty) is already settled when the ledger reads the bundle.
+				make_stock_location_ledgers_from_sle(sle_doc)
 				update_bin_qty(bin_name, args)
 			else:
+				make_stock_location_ledgers_from_sle(sle_doc)
 				frappe.msgprint(
 					_("Item {0} ignored since it is not a stock item").format(args.get("item_code"))
 				)
