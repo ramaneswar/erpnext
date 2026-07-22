@@ -11,7 +11,6 @@ from frappe.query_builder.functions import Abs, NullIf, Sum
 from frappe.utils import cint, flt, format_datetime, get_datetime
 
 import erpnext
-from erpnext.stock.serial_batch_bundle import get_batches_from_bundle
 from erpnext.stock.utils import get_combine_datetime, get_incoming_rate, get_valuation_method, getdate
 
 
@@ -887,7 +886,6 @@ def get_returned_serial_nos(child_doc, parent_doc, serial_no_field=None, ignore_
 	from erpnext.stock.doctype.serial_no.serial_no import (
 		get_serial_nos as get_serial_nos_from_serial_no,
 	)
-	from erpnext.stock.serial_batch_bundle import get_serial_nos
 
 	if not serial_no_field:
 		serial_no_field = "serial_and_batch_bundle"
@@ -900,12 +898,17 @@ def get_returned_serial_nos(child_doc, parent_doc, serial_no_field=None, ignore_
 	if child_doc.doctype == "Delivery Note Item":
 		return_ref_field = "dn_detail"
 
+	is_rejected = serial_no_field == "rejected_serial_and_batch_bundle"
+
 	serial_nos = []
 
 	fields = [
+		f"`{'tab' + child_doc.doctype}`.`name` as detail_no",
 		f"`{'tab' + child_doc.doctype}`.`{serial_no_field}`",
 		f"`{'tab' + child_doc.doctype}`.`{old_field}`",
 	]
+	if is_rejected:
+		fields.append(f"`{'tab' + child_doc.doctype}`.`rejected_warehouse`")
 
 	filters = [
 		[parent_doc.doctype, "return_against", "=", parent_doc.name],
@@ -914,23 +917,48 @@ def get_returned_serial_nos(child_doc, parent_doc, serial_no_field=None, ignore_
 		[parent_doc.doctype, "docstatus", "=", 1],
 	]
 
-	if serial_no_field == "rejected_serial_and_batch_bundle":
+	if is_rejected:
 		filters.append([child_doc.doctype, "rejected_qty", ">", 0])
 
 	# Required for POS Invoice
 	if ignore_voucher_detail_no:
 		filters.append([child_doc.doctype, "name", "!=", ignore_voucher_detail_no])
 
-	ids = []
+	detail_warehouse_map = {}
 	for row in frappe.get_all(parent_doc.doctype, fields=fields, filters=filters):
-		ids.append(row.get("serial_and_batch_bundle"))
 		if row.get(old_field) and not row.get(serial_no_field):
 			serial_nos.extend(get_serial_nos_from_serial_no(row.get(old_field)))
+		else:
+			detail_warehouse_map[row.detail_no] = row.get("rejected_warehouse") if is_rejected else None
 
-	if ids:
-		serial_nos.extend(get_serial_nos(ids))
+	serial_nos.extend(row.serial_no for row in _get_returned_sll_rows(detail_warehouse_map, "serial_no"))
 
 	return serial_nos
+
+
+def _get_returned_sll_rows(detail_warehouse_map, value_field):
+	if not detail_warehouse_map:
+		return []
+
+	rows = frappe.get_all(
+		"Stock Location Ledger",
+		fields=[value_field, "voucher_detail_no", "warehouse", "qty"],
+		filters={
+			"voucher_detail_no": ("in", list(detail_warehouse_map.keys())),
+			"docstatus": 1,
+			"is_cancelled": 0,
+			value_field: ("is", "set"),
+		},
+	)
+
+	result = []
+	for row in rows:
+		target_warehouse = detail_warehouse_map.get(row.voucher_detail_no)
+		if target_warehouse and row.warehouse != target_warehouse:
+			continue
+		result.append(row)
+
+	return result
 
 
 def get_returned_batches(child_doc, parent_doc, batch_no_field=None, ignore_voucher_detail_no=None):
@@ -940,15 +968,20 @@ def get_returned_batches(child_doc, parent_doc, batch_no_field=None, ignore_vouc
 	if not batch_no_field:
 		batch_no_field = "serial_and_batch_bundle"
 
+	is_rejected = batch_no_field == "rejected_serial_and_batch_bundle"
+
 	return_ref_field = frappe.scrub(child_doc.doctype)
 	if child_doc.doctype == "Delivery Note Item":
 		return_ref_field = "dn_detail"
 
 	fields = [
+		f"`{'tab' + child_doc.doctype}`.`name` as detail_no",
 		f"`{'tab' + child_doc.doctype}`.`{batch_no_field}`",
 		f"`{'tab' + child_doc.doctype}`.`batch_no`",
 		f"`{'tab' + child_doc.doctype}`.`stock_qty`",
 	]
+	if is_rejected:
+		fields.append(f"`{'tab' + child_doc.doctype}`.`rejected_warehouse`")
 
 	filters = [
 		[parent_doc.doctype, "return_against", "=", parent_doc.name],
@@ -957,21 +990,22 @@ def get_returned_batches(child_doc, parent_doc, batch_no_field=None, ignore_vouc
 		[parent_doc.doctype, "docstatus", "=", 1],
 	]
 
-	if batch_no_field == "rejected_serial_and_batch_bundle":
+	if is_rejected:
 		filters.append([child_doc.doctype, "rejected_qty", ">", 0])
 
 	# Required for POS Invoice
 	if ignore_voucher_detail_no:
 		filters.append([child_doc.doctype, "name", "!=", ignore_voucher_detail_no])
 
-	ids = []
+	detail_warehouse_map = {}
 	for row in frappe.get_all(parent_doc.doctype, fields=fields, filters=filters):
-		ids.append(row.get("serial_and_batch_bundle"))
 		if row.get(old_field) and not row.get(batch_no_field):
 			batches.setdefault(row.get(old_field), row.get("stock_qty"))
+		else:
+			detail_warehouse_map[row.detail_no] = row.get("rejected_warehouse") if is_rejected else None
 
-	if ids:
-		batches.update(get_batches_from_bundle(ids))
+	for row in _get_returned_sll_rows(detail_warehouse_map, "batch_no"):
+		batches[row.batch_no] = row.qty
 
 	return batches
 
@@ -985,56 +1019,48 @@ def available_serial_batch_for_return(field, doctype, reference_ids, is_rejected
 
 
 def get_available_serial_batches(field, doctype, reference_ids, is_rejected=False):
-	_bundle_ids = get_serial_and_batch_bundle(field, doctype, reference_ids, is_rejected=is_rejected)
+	detail_warehouse_map = get_return_detail_warehouses(
+		field, doctype, reference_ids, is_rejected=is_rejected
+	)
 
-	if not _bundle_ids:
+	if not detail_warehouse_map:
 		return frappe._dict({})
 
-	return get_serial_batches_based_on_bundle(doctype, field, _bundle_ids)
+	return get_serial_batches_based_on_bundle(doctype, field, detail_warehouse_map)
 
 
-def get_serial_batches_based_on_bundle(doctype, field, _bundle_ids):
+def get_serial_batches_based_on_bundle(doctype, field, detail_warehouse_map):
 	available_dict = frappe._dict({})
 	batch_serial_nos = frappe.get_all(
-		"Serial and Batch Bundle",
+		"Stock Location Ledger",
 		fields=[
-			"`tabSerial and Batch Entry`.`serial_no`",
-			"`tabSerial and Batch Entry`.`batch_no`",
-			"`tabSerial and Batch Entry`.`qty`",
-			"`tabSerial and Batch Entry`.`incoming_rate`",
-			"`tabSerial and Batch Bundle`.`voucher_detail_no`",
-			"`tabSerial and Batch Bundle`.`voucher_type`",
-			"`tabSerial and Batch Bundle`.`voucher_no`",
-			"`tabSerial and Batch Bundle`.`item_code`",
+			"serial_no",
+			"batch_no",
+			"qty",
+			"incoming_rate",
+			"voucher_detail_no",
+			"voucher_type",
+			"voucher_no",
+			"item_code",
+			"warehouse",
 		],
-		filters=[
-			["Serial and Batch Bundle", "name", "in", _bundle_ids],
-			["Serial and Batch Entry", "docstatus", "=", 1],
-		],
-		order_by="`tabSerial and Batch Bundle`.`creation`, `tabSerial and Batch Entry`.`idx`",
+		filters={
+			"voucher_detail_no": ("in", list(detail_warehouse_map.keys())),
+			"docstatus": 1,
+			"is_cancelled": 0,
+		},
+		order_by="creation, idx",
 	)
 
 	for row in batch_serial_nos:
-		key = row.voucher_detail_no
-		if frappe.get_cached_value(row.voucher_type, row.voucher_no, "is_return"):
-			key = frappe.get_cached_value(row.voucher_type + " Item", row.voucher_detail_no, field)
+		target_warehouse = detail_warehouse_map.get(row.voucher_detail_no)
+		if target_warehouse and row.warehouse != target_warehouse:
+			continue
 
 		if doctype == "Packed Item":
-			if key is None:
-				key = frappe.get_cached_value(
-					"Packed Item",
-					{"parent_detail_docname": row.voucher_detail_no, "item_code": row.item_code},
-					field,
-				)
-				if key is None:
-					key = frappe.get_cached_value("Packed Item", row.voucher_detail_no, field)
-
-				if row.voucher_type == "Delivery Note":
-					key = frappe.get_cached_value("Delivery Note Item", key, "dn_detail")
-				elif row.voucher_type == "Sales Invoice":
-					key = frappe.get_cached_value("Sales Invoice Item", key, "sales_invoice_item")
-
-			key = (row.item_code, key)
+			key = get_packed_item_return_key(row)
+		else:
+			key = get_line_return_key(row, field)
 
 		if row.voucher_type in ["Sales Invoice", "Delivery Note"]:
 			row.qty = -1 * row.qty
@@ -1062,87 +1088,81 @@ def get_serial_batches_based_on_bundle(doctype, field, _bundle_ids):
 	return available_dict
 
 
-def get_serial_and_batch_bundle(field, doctype, reference_ids, is_rejected=False):
-	filters = {"docstatus": 1, "name": ("in", reference_ids), "serial_and_batch_bundle": ("is", "set")}
+def get_line_return_key(row, field):
+	"""Original lines key by their own voucher_detail_no; a prior return maps back to the
+	original line it was returned against via the return-reference field so its qty nets."""
+	if frappe.get_cached_value(row.voucher_type, row.voucher_no, "is_return"):
+		return frappe.get_cached_value(row.voucher_type + " Item", row.voucher_detail_no, field)
+
+	return row.voucher_detail_no
+
+
+def get_packed_item_return_key(row):
+	"""Packed-item SLL uses two voucher_detail_no shapes: an original delivery stores the
+	parent product-bundle line, a return stores the packed row itself. Resolve both to the
+	parent line, then map a return back to the original line so its qty nets; the caller
+	keys by (item_code, original line)."""
+	packed_parent = frappe.get_cached_value("Packed Item", row.voucher_detail_no, "parent_detail_docname")
+	parent_line = packed_parent or row.voucher_detail_no
+
+	if frappe.get_cached_value(row.voucher_type, row.voucher_no, "is_return"):
+		ref_field = "dn_detail" if row.voucher_type == "Delivery Note" else "sales_invoice_item"
+		parent_line = frappe.get_cached_value(row.voucher_type + " Item", parent_line, ref_field)
+
+	return (row.item_code, parent_line)
+
+
+def get_return_detail_warehouses(field, doctype, reference_ids, is_rejected=False):
+	"""Map each source voucher line (the originals being returned against, plus any prior
+	returns already made against them) to the warehouse whose Stock Location Ledger rows
+	hold its returnable serial/batch qty. warehouse separates accepted vs rejected qty on
+	the same line; None means no discrimination is needed (single-warehouse doctypes)."""
 	if doctype == "Packed Item":
-		filters = get_filters_for_packed_item(field, reference_ids)
+		return {name: None for name in get_packed_return_detail_nos(reference_ids)}
 
-	pluck_field = "serial_and_batch_bundle"
-	if is_rejected:
-		del filters["serial_and_batch_bundle"]
-		filters["rejected_serial_and_batch_bundle"] = ("is", "set")
-		pluck_field = "rejected_serial_and_batch_bundle"
+	meta = frappe.get_meta(doctype)
+	has_rejected = meta.has_field("rejected_warehouse")
+	fields = ["name", "warehouse"]
+	if has_rejected:
+		fields.append("rejected_warehouse")
+	if meta.has_field("return_qty_from_rejected_warehouse"):
+		fields.append("return_qty_from_rejected_warehouse")
 
-	_bundle_ids = frappe.get_all(
-		doctype,
-		filters=filters,
-		pluck=pluck_field,
-	)
+	detail_warehouse_map = {}
+	for row in frappe.get_all(doctype, filters={"name": ("in", reference_ids)}, fields=fields):
+		detail_warehouse_map[row.name] = _return_source_warehouse(row, is_rejected, has_rejected, False)
 
-	if _bundle_ids and doctype == "Packed Item":
-		return _bundle_ids
+	for row in frappe.get_all(doctype, filters={field: ("in", reference_ids), "docstatus": 1}, fields=fields):
+		detail_warehouse_map[row.name] = _return_source_warehouse(row, is_rejected, has_rejected, True)
 
-	if not _bundle_ids:
-		return {}
+	return detail_warehouse_map
 
-	if "name" in filters:
-		del filters["name"]
 
-	filters[field] = ("in", reference_ids)
-
+def _return_source_warehouse(row, is_rejected, has_rejected, is_prior_return):
+	if not has_rejected:
+		return None
 	if not is_rejected:
-		_bundle_ids.extend(
-			frappe.get_all(
-				doctype,
-				filters=filters,
-				pluck="serial_and_batch_bundle",
-			)
-		)
-	else:
-		fields = ["serial_and_batch_bundle"]
+		return row.get("warehouse")
+	if is_prior_return and row.get("return_qty_from_rejected_warehouse"):
+		return row.get("warehouse")
+	return row.get("rejected_warehouse")
 
-		if is_rejected:
-			fields.append("rejected_serial_and_batch_bundle")
 
-			if doctype == "Purchase Receipt Item":
-				fields.append("return_qty_from_rejected_warehouse")
+def get_packed_return_detail_nos(reference_ids):
+	# Packed-item SLL stores the parent product-bundle line as its voucher_detail_no (item_code
+	# separates the sub-items), for both the original delivery (= reference_ids) and any prior
+	# returns, whose parent line's dn_detail/sales_invoice_item points back to those originals.
+	detail_nos = list(reference_ids)
 
-		del filters["rejected_serial_and_batch_bundle"]
-		data = frappe.get_all(
-			doctype,
-			fields=fields,
-			filters=filters,
+	for ref_field, child_dt in (
+		("dn_detail", "Delivery Note Item"),
+		("sales_invoice_item", "Sales Invoice Item"),
+	):
+		detail_nos.extend(
+			frappe.get_all(child_dt, filters={"docstatus": 1, ref_field: ("in", reference_ids)}, pluck="name")
 		)
 
-		for d in data:
-			if not d.get("serial_and_batch_bundle") and not d.get("rejected_serial_and_batch_bundle"):
-				continue
-
-			if is_rejected:
-				if d.get("return_qty_from_rejected_warehouse"):
-					_bundle_ids.append(d.get("serial_and_batch_bundle"))
-				else:
-					_bundle_ids.append(d.get("rejected_serial_and_batch_bundle"))
-			else:
-				_bundle_ids.append(d.get("serial_and_batch_bundle"))
-
-	return _bundle_ids
-
-
-def get_filters_for_packed_item(field, reference_ids):
-	names = []
-	filters = {"docstatus": 1, "dn_detail": ("in", reference_ids)}
-	if dns := frappe.get_all("Delivery Note Item", filters=filters, pluck="name"):
-		names.extend(dns)
-
-	filters = {"docstatus": 1, "sales_invoice_item": ("in", reference_ids)}
-	if sis := frappe.get_all("Sales Invoice Item", filters=filters, pluck="name"):
-		names.extend(sis)
-
-	if names:
-		reference_ids.extend(names)
-
-	return {"docstatus": 1, field: ("in", reference_ids), "serial_and_batch_bundle": ("is", "set")}
+	return detail_nos
 
 
 def filter_serial_batches(parent_doc, data, row, warehouse_field=None, qty_field=None):
