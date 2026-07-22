@@ -97,12 +97,25 @@ def draft_ledgers_exist(sle):
 	)
 
 
+def drop_stale_ledgers(names):
+	"""On the create path (no draft matched this SLE's voucher tuple), a pre-existing row
+	sharing a name is stale: an orphaned draft adopt_orphan_draft_ledgers missed, or a
+	cancelled row left behind by an internal cancel+resubmit cycle (e.g. a Landed Cost
+	Voucher repost reuses the same bundle entries, so the new insert collides with the
+	entry-derived name of the row it just cancelled). Drop it so ignore_duplicates does not
+	skip the fresh insert; a currently-submitted (docstatus=1) row is left alone, since that
+	would indicate a genuine duplicate submission rather than a stale leftover."""
+	if names:
+		frappe.db.delete("Stock Location Ledger", {"name": ("in", names), "docstatus": ("in", [0, 2])})
+
+
 def create_stock_location_ledgers(sle):
 	entries = get_serial_batch_details(sle)
 	if not entries:
 		return
 
 	values = [build_location_values(sle, entry) for entry in entries]
+	drop_stale_ledgers([value[0] for value in values])
 	frappe.db.bulk_insert("Stock Location Ledger", list(SLL_INSERT_FIELDS), values, ignore_duplicates=True)
 
 	keys = {
@@ -201,6 +214,52 @@ def update_draft_valuation(name, entry):
 			"stock_queue": entry.get("stock_queue"),
 			"is_outward": cint(entry.get("is_outward")),
 			"type_of_transaction": entry.get("type_of_transaction"),
+		},
+		update_modified=False,
+	)
+
+
+def resync_location_ledger_valuation(sle):
+	"""A repost (Landed Cost Voucher, a backdated entry, or a manual Repost Item Valuation)
+	recomputes this SLE's bundle rate without recreating the SLE, so the submitted ledger
+	rows made at posting time never see the correction. Sync their valuation from the bundle;
+	qty is never touched here since a repost must not rewrite physical quantities."""
+	bundle = sle.get("serial_and_batch_bundle")
+	if not bundle:
+		return
+
+	for entry in get_bundle_entry_details(bundle):
+		name = get_matching_submitted_ledger(sle, entry)
+		if name:
+			update_ledger_rate(name, entry)
+
+
+def get_matching_submitted_ledger(sle, entry):
+	# A Stock Reconciliation posts a reversal leg and a new-state leg for the same voucher
+	# tuple (differing only by direction), so is_outward must discriminate the match too —
+	# otherwise this can silently overwrite the other leg's row instead of its own.
+	filters = {
+		"voucher_type": sle.get("voucher_type"),
+		"voucher_no": sle.get("voucher_no"),
+		"voucher_detail_no": sle.get("voucher_detail_no"),
+		"warehouse": sle.get("warehouse"),
+		"docstatus": 1,
+		"is_outward": cint(entry.get("is_outward")),
+		"serial_no": entry.get("serial_no") or ["is", "not set"],
+		"batch_no": entry.get("batch_no") or ["is", "not set"],
+	}
+	return frappe.db.get_value("Stock Location Ledger", filters, "name")
+
+
+def update_ledger_rate(name, entry):
+	frappe.db.set_value(
+		"Stock Location Ledger",
+		name,
+		{
+			"incoming_rate": flt(entry.get("incoming_rate")),
+			"outgoing_rate": flt(entry.get("outgoing_rate")),
+			"stock_value_difference": flt(entry.get("stock_value_difference")),
+			"stock_queue": entry.get("stock_queue"),
 		},
 		update_modified=False,
 	)

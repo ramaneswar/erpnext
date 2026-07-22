@@ -33,6 +33,7 @@ from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle impor
 )
 from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
 	make_stock_location_ledgers_from_sle,
+	resync_location_ledger_valuation,
 )
 from erpnext.stock.doctype.stock_reservation_entry.stock_reservation_entry import (
 	get_sre_reserved_batch_nos_details,
@@ -1264,6 +1265,7 @@ class update_entries_after:
 				save=True, allow_negative_stock=self.allow_negative_stock, prev_sle=self.wh_data
 			)
 			doc.calculate_qty_and_amount(save=True)
+			resync_location_ledger_valuation(sle)
 
 		if stock_queue := frappe.get_all(
 			"Serial and Batch Entry",
