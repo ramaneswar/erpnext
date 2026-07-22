@@ -234,7 +234,11 @@ class StockLedgerEntry(Document):
 			self.throw_error_message(f"Item {self.item_code} must be a stock Item")
 
 		if item_detail.has_serial_no or item_detail.has_batch_no:
-			if not self.serial_and_batch_bundle and not self.is_standard_cost_revaluation():
+			if (
+				not self.serial_and_batch_bundle
+				and not self.is_standard_cost_revaluation()
+				and not self.has_sll_native_entries()
+			):
 				self.throw_error_message(f"Serial No / Batch No are mandatory for Item {self.item_code}")
 
 		if self.serial_and_batch_bundle and not item_detail.has_serial_no and not item_detail.has_batch_no:
@@ -248,6 +252,14 @@ class StockLedgerEntry(Document):
 		return self.voucher_type == "Stock Reconciliation" and is_standard_cost_item(
 			self.item_code, self.company
 		)
+
+	def has_sll_native_entries(self):
+		"""A migrated creation path (upsert_draft_ledger_entries) persists composition straight
+		to Stock Location Ledger and never populates serial_and_batch_bundle at all - this is
+		the only way to tell that case apart from "no serial/batch data was ever provided"."""
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import has_bundled_entries
+
+		return has_bundled_entries(self.voucher_type, self.voucher_no, self.voucher_detail_no, self.warehouse)
 
 	def throw_error_message(self, message, exception=frappe.ValidationError):
 		frappe.throw(_(message), exception)

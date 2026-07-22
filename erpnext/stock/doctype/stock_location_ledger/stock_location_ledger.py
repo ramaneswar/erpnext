@@ -51,14 +51,54 @@ def make_stock_location_ledgers_from_sle(sle):
 
 	if draft_ledgers_exist(sle):
 		reconcile_draft_ledgers(sle)
+		# validate_ledger_promotion already ran earlier, from post_process() during sle.submit(),
+		# before set_warehouse_and_status_in_serial_nos had a chance to flip serial statuses -
+		# see erpnext/stock/serial_batch_bundle.py.
 		submit_stock_location_ledgers(
 			sle.get("voucher_type"),
 			sle.get("voucher_no"),
 			sle.get("voucher_detail_no"),
 			sle.get("warehouse"),
+			sle.get("item_code"),
 		)
 	else:
 		create_stock_location_ledgers(sle)
+
+
+def validate_ledger_promotion(sle):
+	"""Mirrors Serial and Batch Bundle.submit()'s re-validation (duplicate/already-delivered
+	serial checks, future-entries checks) for SLL-native entries, which never create a bundle
+	document to submit in the first place. Skipped when a real bundle exists - that path already
+	gets this validation via StockLedgerEntry.on_submit()'s own bundle submission."""
+	if sle.get("serial_and_batch_bundle") or not frappe.get_cached_value(
+		"Item", sle.get("item_code"), "has_serial_no"
+	):
+		return
+
+	entries = get_serial_batch_details(sle)
+	serial_nos = [entry.serial_no for entry in entries if entry.get("serial_no")]
+	if not serial_nos:
+		return
+
+	from erpnext.stock.serial_batch_bundle import SerialBatchCreation
+
+	is_outward = 1 if flt(sle.get("actual_qty")) < 0 else 0
+	creation = SerialBatchCreation(
+		{
+			"item_code": sle.get("item_code"),
+			"warehouse": sle.get("warehouse"),
+			"posting_datetime": sle.get("posting_datetime"),
+			"voucher_type": sle.get("voucher_type"),
+			"voucher_no": sle.get("voucher_no"),
+			"voucher_detail_no": sle.get("voucher_detail_no"),
+			"company": sle.get("company"),
+			"type_of_transaction": "Outward" if is_outward else "Inward",
+		}
+	)
+	doc = creation.build_ledger_bundle_doc(serial_nos=serial_nos)
+	doc.docstatus = 1
+	doc.validate_serial_nos_duplicate()
+	doc.check_future_entries_exists()
 
 
 def adopt_orphan_draft_ledgers(sle):
@@ -85,6 +125,8 @@ def adopt_orphan_draft_ledgers(sle):
 
 
 def draft_ledgers_exist(sle):
+	# A packed voucher can have multiple items sharing the same voucher_detail_no/warehouse
+	# (the parent row's identifier), so item_code must discriminate here too.
 	return bool(
 		frappe.db.exists(
 			"Stock Location Ledger",
@@ -93,6 +135,7 @@ def draft_ledgers_exist(sle):
 				"voucher_no": sle.get("voucher_no"),
 				"voucher_detail_no": sle.get("voucher_detail_no"),
 				"warehouse": sle.get("warehouse"),
+				"item_code": sle.get("item_code"),
 				"docstatus": 0,
 			},
 		)
@@ -174,6 +217,103 @@ def delete_draft_ledgers(voucher_type, voucher_no, voucher_detail_no, warehouse)
 	)
 
 
+def upsert_draft_ledger_entries(
+	entries,
+	voucher_type,
+	voucher_no,
+	voucher_detail_no,
+	warehouse,
+	item_code,
+	company=None,
+	posting_datetime=None,
+):
+	"""Direct-to-SLL replacement for creating/updating a draft Serial and Batch Bundle: persists
+	the given (serial_no/batch_no/qty) composition as draft (docstatus=0) Stock Location Ledger
+	rows, keyed by the voucher tuple, with no bundle document involved at any point. Rate fields
+	are left at whatever the caller supplies (usually 0/unset) - the existing valuation pass at
+	SLE submission time corrects them regardless of how the row was seeded, exactly as it already
+	does for bundle-sourced entries."""
+	if not voucher_no or not voucher_detail_no:
+		return
+
+	delete_draft_ledgers(voucher_type, voucher_no, voucher_detail_no, warehouse)
+	if not entries:
+		return
+
+	sle = frappe._dict(
+		{
+			"item_code": item_code,
+			"warehouse": warehouse,
+			"company": company,
+			"voucher_type": voucher_type,
+			"voucher_no": voucher_no,
+			"voucher_detail_no": voucher_detail_no,
+			"posting_datetime": posting_datetime or now(),
+		}
+	)
+	values = [build_location_values(sle, normalize_draft_entry(entry), docstatus=0) for entry in entries]
+	frappe.db.bulk_insert("Stock Location Ledger", list(SLL_INSERT_FIELDS), values, ignore_duplicates=True)
+
+
+def normalize_draft_entry(entry):
+	qty = flt(entry.get("qty"))
+	is_outward = 1 if qty < 0 else 0
+	return frappe._dict(
+		{
+			"serial_no": entry.get("serial_no"),
+			"batch_no": entry.get("batch_no"),
+			"qty": qty,
+			"incoming_rate": flt(entry.get("incoming_rate")),
+			"outgoing_rate": flt(entry.get("outgoing_rate")),
+			"stock_value_difference": flt(entry.get("stock_value_difference")),
+			"is_outward": is_outward,
+			"stock_queue": entry.get("stock_queue"),
+			"type_of_transaction": "Outward" if is_outward else "Inward",
+		}
+	)
+
+
+def has_bundled_entries(voucher_type, voucher_no, voucher_detail_no, warehouse):
+	return bool(get_voucher_entries(voucher_type, voucher_no, voucher_detail_no, warehouse))
+
+
+def duplicate_location_entries_for_transfer(sle):
+	"""SLL-native equivalent of make_bundle_for_material_transfer: for a Stock Entry material
+	transfer, the source leg's entries already exist for this voucher_detail_no; the target leg
+	shares the same voucher_detail_no but a different warehouse and direction, and needs its own
+	copy of the same composition with qty sign flipped."""
+	is_outward = 1 if flt(sle.get("actual_qty")) < 0 else 0
+	source_entries = get_voucher_entries(
+		sle.get("voucher_type"),
+		sle.get("voucher_no"),
+		sle.get("voucher_detail_no"),
+		fields=["serial_no", "batch_no", "qty"],
+		is_outward=cint(not is_outward),
+	)
+	if not source_entries:
+		return False
+
+	entries = [
+		{
+			"serial_no": entry.serial_no,
+			"batch_no": entry.batch_no,
+			"qty": abs(flt(entry.qty)) * (-1 if is_outward else 1),
+		}
+		for entry in source_entries
+	]
+	upsert_draft_ledger_entries(
+		entries,
+		voucher_type=sle.get("voucher_type"),
+		voucher_no=sle.get("voucher_no"),
+		voucher_detail_no=sle.get("voucher_detail_no"),
+		warehouse=sle.get("warehouse"),
+		item_code=sle.get("item_code"),
+		company=sle.get("company"),
+		posting_datetime=sle.get("posting_datetime"),
+	)
+	return True
+
+
 def reconcile_draft_ledgers(sle):
 	# A Stock Reconciliation can pre-create drafts for both its reversal and new-state legs
 	# under the same voucher tuple, so matching/cleanup here must stay scoped to this SLE's
@@ -197,11 +337,14 @@ def reconcile_draft_ledgers(sle):
 
 
 def get_matching_draft_ledger(sle, entry, is_outward):
+	# A packed voucher can have multiple items sharing the same voucher_detail_no/warehouse -
+	# item_code must discriminate here too, or two items' entries can be mismatched.
 	filters = {
 		"voucher_type": sle.get("voucher_type"),
 		"voucher_no": sle.get("voucher_no"),
 		"voucher_detail_no": sle.get("voucher_detail_no"),
 		"warehouse": sle.get("warehouse"),
+		"item_code": sle.get("item_code"),
 		"docstatus": 0,
 		"is_outward": is_outward,
 		"serial_no": entry.get("serial_no") or ["is", "not set"],
@@ -485,11 +628,14 @@ def update_ledger_valuation(entries):
 
 
 def remove_unmatched_draft_ledgers(sle, matched, is_outward):
+	# A packed voucher can have multiple items sharing the same voucher_detail_no/warehouse -
+	# item_code must discriminate here too, or this can delete a sibling item's still-pending draft.
 	filters = {
 		"voucher_type": sle.get("voucher_type"),
 		"voucher_no": sle.get("voucher_no"),
 		"voucher_detail_no": sle.get("voucher_detail_no"),
 		"warehouse": sle.get("warehouse"),
+		"item_code": sle.get("item_code"),
 		"docstatus": 0,
 		"is_outward": is_outward,
 	}
@@ -615,7 +761,35 @@ def get_serial_batch_details(sle):
 			)
 		]
 
-	return []
+	return get_draft_ledger_entries(sle)
+
+
+def get_draft_ledger_entries(sle):
+	"""Entries already sitting as SLL rows for this voucher tuple with no bundle and no single
+	legacy serial_no/batch_no field on the sle itself - the source for SLL-native creation paths
+	(upsert_draft_ledger_entries), which never populate either. Reused by reconcile_draft_ledgers
+	so those drafts get matched/promoted through the normal flow instead of being deleted as
+	unmatched."""
+	return get_voucher_entries(
+		sle.get("voucher_type"),
+		sle.get("voucher_no"),
+		sle.get("voucher_detail_no"),
+		sle.get("warehouse"),
+		fields=[
+			"name",
+			"idx",
+			"creation",
+			"serial_no",
+			"batch_no",
+			"qty",
+			"incoming_rate",
+			"outgoing_rate",
+			"stock_value_difference",
+			"is_outward",
+			"stock_queue",
+			"type_of_transaction",
+		],
+	)
 
 
 def get_bundle_entry_details(bundle):
@@ -683,9 +857,21 @@ def build_location_values(sle, entry, docstatus=1):
 	)
 
 
-def submit_stock_location_ledgers(voucher_type, voucher_no, voucher_detail_no=None, warehouse=None):
-	_set_docstatus(voucher_type, voucher_no, 0, 1, voucher_detail_no=voucher_detail_no, warehouse=warehouse)
-	repost_qty_after_transaction_for_voucher(voucher_type, voucher_no, voucher_detail_no, warehouse)
+def submit_stock_location_ledgers(
+	voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, item_code=None
+):
+	_set_docstatus(
+		voucher_type,
+		voucher_no,
+		0,
+		1,
+		voucher_detail_no=voucher_detail_no,
+		warehouse=warehouse,
+		item_code=item_code,
+	)
+	repost_qty_after_transaction_for_voucher(
+		voucher_type, voucher_no, voucher_detail_no, warehouse, item_code
+	)
 
 
 def cancel_stock_location_ledgers(voucher_type, voucher_no):
@@ -701,6 +887,7 @@ def _set_docstatus(
 	is_cancelled=0,
 	voucher_detail_no=None,
 	warehouse=None,
+	item_code=None,
 ):
 	table = frappe.qb.DocType("Stock Location Ledger")
 	query = (
@@ -719,6 +906,8 @@ def _set_docstatus(
 		query = query.where(table.voucher_detail_no == voucher_detail_no)
 	if warehouse:
 		query = query.where(table.warehouse == warehouse)
+	if item_code:
+		query = query.where(table.item_code == item_code)
 	if is_cancelled:
 		query = query.set(table.is_cancelled, 1)
 
@@ -726,7 +915,7 @@ def _set_docstatus(
 
 
 def repost_qty_after_transaction_for_voucher(
-	voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, include_cancelled=False
+	voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, item_code=None, include_cancelled=False
 ):
 	table = frappe.qb.DocType("Stock Location Ledger")
 	condition = (table.voucher_type == voucher_type) & (table.voucher_no == voucher_no)
@@ -734,6 +923,8 @@ def repost_qty_after_transaction_for_voucher(
 		condition = condition & (table.voucher_detail_no == voucher_detail_no)
 	if warehouse:
 		condition = condition & (table.warehouse == warehouse)
+	if item_code:
+		condition = condition & (table.item_code == item_code)
 	if not include_cancelled:
 		condition = condition & (table.is_cancelled == 0)
 

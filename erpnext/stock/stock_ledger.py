@@ -33,6 +33,7 @@ from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle impor
 )
 from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
 	get_voucher_entries,
+	has_bundled_entries,
 	make_stock_location_ledgers_from_sle,
 	resolve_bundle_valuation,
 )
@@ -1079,7 +1080,7 @@ class update_entries_after:
 			# Inventory is always carried at the standard rate effective on the posting date;
 			# FIFO/Moving Average/serial-batch valuation is bypassed entirely.
 			self.process_standard_cost(sle)
-		elif sle.serial_and_batch_bundle:
+		elif sle.serial_and_batch_bundle or self.has_sll_native_bundle(sle):
 			self.calculate_valuation_for_serial_batch_bundle(sle)
 		elif sle.serial_no and not self.args.get("sle_id"):
 			# Only run in reposting
@@ -1249,6 +1250,18 @@ class update_entries_after:
 			allow_zero_rate = self.check_if_allow_zero_valuation_rate(sle.voucher_type, sle.voucher_detail_no)
 			if not allow_zero_rate:
 				self.wh_data.valuation_rate = self.get_fallback_rate(sle)
+
+	def has_sll_native_bundle(self, sle):
+		# Migrated creation paths never populate sle.serial_and_batch_bundle at all, so this
+		# is the only way to detect their entries. Guarded on the item actually being
+		# serial/batch-tracked (a cached lookup) so the extra SLL query is skipped for the
+		# vast majority of plain stock movements.
+		if not frappe.get_cached_value(
+			"Item", sle.item_code, "has_serial_no"
+		) and not frappe.get_cached_value("Item", sle.item_code, "has_batch_no"):
+			return False
+
+		return has_bundled_entries(sle.voucher_type, sle.voucher_no, sle.voucher_detail_no, sle.warehouse)
 
 	def calculate_valuation_for_serial_batch_bundle(self, sle):
 		# A Stock Reconciliation posts a reversal leg and a new-state leg sharing the same

@@ -89,6 +89,7 @@ class SerialBatchBundle:
 			not self.sle.is_cancelled
 			and not self.sle.serial_and_batch_bundle
 			and self.item_details.has_serial_no == 1
+			and not self.has_sll_native_entries()
 		):
 			self.make_serial_batch_no_bundle()
 		elif not self.sle.is_cancelled:
@@ -127,6 +128,15 @@ class SerialBatchBundle:
 				do_not_submit=0,
 			)
 			self.sle.db_set({"serial_and_batch_bundle": new_bundle_id})
+		else:
+			# The source leg's entries were created SLL-native (no bundle field to duplicate
+			# from) - the target leg shares the same voucher_detail_no but a different warehouse
+			# and needs its own copy of the same composition, qty sign flipped.
+			from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+				duplicate_location_entries_for_transfer,
+			)
+
+			duplicate_location_entries_for_transfer(self.sle)
 
 	def make_serial_batch_no_bundle(self):
 		self.validate_item()
@@ -304,6 +314,7 @@ class SerialBatchBundle:
 			not self.sle.is_cancelled
 			and not self.sle.serial_and_batch_bundle
 			and self.item_details.has_batch_no == 1
+			and not self.has_sll_native_entries()
 			and (
 				(self.item_details.create_new_batch and self.sle.actual_qty > 0)
 				or (
@@ -317,6 +328,25 @@ class SerialBatchBundle:
 			self.make_serial_batch_no_bundle()
 		elif not self.sle.is_cancelled:
 			self.validate_item_and_warehouse()
+
+	def has_sll_native_entries(self):
+		# A migrated creation path (upsert_draft_ledger_entries) never populates
+		# sle.serial_and_batch_bundle, so this is the only way to tell "nothing was created"
+		# apart from "an SLL-native bundle already exists and just needs no fallback creation".
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import has_bundled_entries
+
+		return has_bundled_entries(
+			self.sle.voucher_type, self.sle.voucher_no, self.sle.voucher_detail_no, self.sle.warehouse
+		)
+
+	def get_sll_native_serial_nos(self):
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			get_serial_nos_for_voucher,
+		)
+
+		return get_serial_nos_for_voucher(
+			self.sle.voucher_type, self.sle.voucher_no, self.sle.voucher_detail_no, self.sle.warehouse
+		)
 
 	def validate_item_and_warehouse(self):
 		if self.sle.serial_and_batch_bundle and not frappe.db.exists(
@@ -373,7 +403,12 @@ class SerialBatchBundle:
 			).validate_serial_and_batch_inventory()
 
 	def post_process(self):
-		if not self.sle.serial_and_batch_bundle and not self.sle.serial_no and not self.sle.batch_no:
+		if (
+			not self.sle.serial_and_batch_bundle
+			and not self.sle.serial_no
+			and not self.sle.batch_no
+			and not self.has_sll_native_entries()
+		):
 			return
 
 		if self.sle.serial_and_batch_bundle:
@@ -395,6 +430,15 @@ class SerialBatchBundle:
 						bold(self.sle.serial_and_batch_bundle)
 					)
 				)
+		elif not self.sle.is_cancelled and self.has_sll_native_entries():
+			# Mirrors the bundle-submit revalidation above (duplicate/already-delivered serial
+			# checks) - must run before set_warehouse_and_status_in_serial_nos below flips each
+			# serial's status, or an "already Delivered" reuse would pass by the time it's checked.
+			from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+				validate_ledger_promotion,
+			)
+
+			validate_ledger_promotion(self.sle)
 
 		if self.item_details.has_serial_no == 1:
 			self.set_warehouse_and_status_in_serial_nos()
@@ -455,6 +499,8 @@ class SerialBatchBundle:
 		serial_nos = get_serial_nos(self.sle.serial_and_batch_bundle)
 		if not self.sle.serial_and_batch_bundle and self.sle.serial_no:
 			serial_nos = get_parsed_serial_nos(self.sle.serial_no)
+		if not serial_nos and not self.sle.serial_and_batch_bundle:
+			serial_nos = self.get_sll_native_serial_nos()
 
 		if not serial_nos:
 			return
@@ -544,11 +590,24 @@ class SerialBatchBundle:
 				self.update_serial_no_status_warehouse(sle[0], serial_no)
 
 	def set_batch_no_in_serial_nos(self):
-		entries = frappe.get_all(
-			"Serial and Batch Entry",
-			fields=["serial_no", "batch_no"],
-			filters={"parent": self.sle.serial_and_batch_bundle},
-		)
+		if self.sle.serial_and_batch_bundle:
+			entries = frappe.get_all(
+				"Serial and Batch Entry",
+				fields=["serial_no", "batch_no"],
+				filters={"parent": self.sle.serial_and_batch_bundle},
+			)
+		else:
+			from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+				get_voucher_entries,
+			)
+
+			entries = get_voucher_entries(
+				self.sle.voucher_type,
+				self.sle.voucher_no,
+				self.sle.voucher_detail_no,
+				self.sle.warehouse,
+				fields=["serial_no", "batch_no"],
+			)
 
 		batch_serial_nos = {}
 		for ledger in entries:
@@ -1194,6 +1253,76 @@ class SerialBatchCreation:
 
 		self.validate_qty(doc)
 
+		return doc
+
+	def make_location_ledger_entries(self):
+		"""SLL-native sibling of make_serial_and_batch_bundle: builds the same in-memory Serial
+		and Batch Bundle document - reusing 100% of its existing validation (duplicate serial,
+		delivered-in-repack, warehouse-mismatch, insufficient-stock checks) - but never inserts,
+		saves, or submits it. Entries are extracted after validation and persisted directly as
+		Stock Location Ledger rows instead."""
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			upsert_draft_ledger_entries,
+		)
+
+		doc = self.build_ledger_bundle_doc()
+		if not doc.get("entries"):
+			return []
+
+		doc.flags.ignore_validate_serial_batch = False
+		if self.get("make_bundle_from_sle") and self.type_of_transaction == "Inward":
+			doc.flags.ignore_validate_serial_batch = True
+
+		doc.run_method("validate")
+
+		entries = [
+			{
+				"serial_no": row.serial_no,
+				"batch_no": row.batch_no,
+				"qty": row.qty,
+				"incoming_rate": row.incoming_rate,
+				"stock_value_difference": row.stock_value_difference,
+				"stock_queue": row.stock_queue,
+			}
+			for row in doc.entries
+		]
+		upsert_draft_ledger_entries(
+			entries,
+			voucher_type=self.voucher_type,
+			voucher_no=self.voucher_no,
+			voucher_detail_no=self.voucher_detail_no,
+			warehouse=self.warehouse,
+			item_code=self.item_code,
+			company=self.get("company"),
+			posting_datetime=self.get("posting_datetime"),
+		)
+		return entries
+
+	def build_ledger_bundle_doc(self, serial_nos=None, batch_nos=None):
+		"""Same in-memory doc construction as make_serial_and_batch_bundle, up to (not
+		including) save/submit - shared by the draft-creation and promotion-time revalidation
+		paths so both see identical entry-resolution/valuation logic."""
+		serial_nos = serial_nos or []
+		batch_nos = batch_nos or []
+
+		doc = frappe.new_doc("Serial and Batch Bundle")
+		valid_columns = doc.meta.get_valid_columns()
+		for key, value in self.__dict__.items():
+			if key in valid_columns:
+				doc.set(key, value)
+
+		if serial_nos:
+			self.serial_nos = serial_nos
+		if batch_nos:
+			self.batches = batch_nos
+
+		if self.type_of_transaction == "Outward":
+			self.set_auto_serial_batch_entries_for_outward()
+		elif self.type_of_transaction == "Inward":
+			self.set_auto_serial_batch_entries_for_inward()
+			self.add_serial_nos_for_batch_item()
+
+		self.set_serial_batch_entries(doc)
 		return doc
 
 	def add_serial_nos_for_batch_item(self):

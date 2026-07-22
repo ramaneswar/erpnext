@@ -761,6 +761,15 @@ class SellingController(StockController):
 					item_row.target_warehouse,
 					type_of_transaction=type_of_transaction,
 				)
+			elif not item_row.serial_and_batch_bundle and not cint(self.is_return):
+				# Source leg's entries were created SLL-native (no bundle field to duplicate
+				# from) - the target leg shares the same voucher_detail_no but a different
+				# warehouse and needs its own copy of the same composition.
+				from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+					duplicate_location_entries_for_transfer,
+				)
+
+				duplicate_location_entries_for_transfer(sle)
 
 		return sle
 

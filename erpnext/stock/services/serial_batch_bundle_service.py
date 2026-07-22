@@ -456,14 +456,10 @@ class SerialBatchBundleService:
 	def create_serial_batch_bundle(self, bundle_details, row):
 		from erpnext.stock.serial_batch_bundle import SerialBatchCreation
 
-		sn_doc = SerialBatchCreation(bundle_details).make_serial_and_batch_bundle()
-
-		field = "serial_and_batch_bundle"
-		if bundle_details.get("is_rejected"):
-			field = "rejected_serial_and_batch_bundle"
-
-		row.set(field, sn_doc.name)
-		row.db_set({field: sn_doc.name})
+		# SLL-native: entries are persisted directly as draft Stock Location Ledger rows,
+		# keyed by (voucher_type, voucher_no, voucher_detail_no, warehouse) - no Serial and
+		# Batch Bundle document is created, so no bundle-name field to set on the row.
+		SerialBatchCreation(bundle_details).make_location_ledger_entries()
 
 	def validate_serial_nos_and_batches_with_bundle(self, row):
 		from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
@@ -592,7 +588,7 @@ class SerialBatchBundleService:
 			return
 
 		batches = frappe.get_all(
-			"Serial and Batch Entry",
+			"Stock Location Ledger",
 			filters={
 				"voucher_type": self.doc.doctype,
 				"voucher_no": self.doc.name,

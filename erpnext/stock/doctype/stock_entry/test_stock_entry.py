@@ -2158,9 +2158,13 @@ class TestStockEntry(ERPNextTestSuite):
 			serial_no="\n".join(serial_nos),
 		)
 
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import has_bundled_entries
+
 		self.assertTrue(se.items[0].use_serial_batch_fields)
 		self.assertTrue(se.items[0].serial_no)
-		self.assertTrue(se.items[0].serial_and_batch_bundle)
+		self.assertTrue(
+			has_bundled_entries("Stock Entry", se.name, se.items[0].name, se.items[0].t_warehouse)
+		)
 
 		for serial_no in serial_nos:
 			self.assertTrue(frappe.db.exists("Serial No", serial_no))
@@ -2178,7 +2182,9 @@ class TestStockEntry(ERPNextTestSuite):
 
 		self.assertTrue(se1.items[0].use_serial_batch_fields)
 		self.assertTrue(se1.items[0].serial_no)
-		self.assertTrue(se1.items[0].serial_and_batch_bundle)
+		self.assertTrue(
+			has_bundled_entries("Stock Entry", se1.name, se1.items[0].name, se1.items[0].s_warehouse)
+		)
 
 		for serial_no in serial_nos:
 			self.assertTrue(frappe.db.exists("Serial No", serial_no))
@@ -2477,7 +2483,13 @@ class TestStockEntry(ERPNextTestSuite):
 			use_serial_batch_fields=1,
 		)
 
-		batch_no = get_batch_from_bundle(se.items[0].serial_and_batch_bundle)
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			get_batches_for_voucher,
+		)
+
+		batch_no = next(
+			iter(get_batches_for_voucher("Stock Entry", se.name, se.items[0].name, se.items[0].t_warehouse))
+		)
 
 		se = make_stock_entry(
 			item_code=item_code,

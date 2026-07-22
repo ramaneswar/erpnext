@@ -1817,9 +1817,13 @@ class TestDeliveryNote(ERPNextTestSuite):
 		dn.submit()
 		dn.load_from_db()
 
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import has_bundled_entries
+
 		for row in dn.packed_items:
 			self.assertTrue(row.serial_no or row.batch_no)
-			self.assertTrue(row.serial_and_batch_bundle)
+			self.assertTrue(
+				has_bundled_entries("Delivery Note", dn.name, row.parent_detail_docname, row.warehouse)
+			)
 
 			if row.serial_no:
 				self.assertEqual(row.serial_no, serial_no)
@@ -2205,7 +2209,17 @@ class TestDeliveryNote(ERPNextTestSuite):
 
 		self.assertEqual(dn_return.items[0].qty, 5 * -1)
 
-		returned_batch_no = get_batch_from_bundle(dn_return.items[0].serial_and_batch_bundle)
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			get_batches_for_voucher,
+		)
+
+		returned_batch_no = next(
+			iter(
+				get_batches_for_voucher(
+					"Delivery Note", dn_return.name, dn_return.items[0].name, dn_return.items[0].warehouse
+				)
+			)
+		)
 		self.assertEqual(batch_no, returned_batch_no)
 
 		stock_value_difference = frappe.db.get_value(
@@ -2968,8 +2982,12 @@ class TestDeliveryNote(ERPNextTestSuite):
 
 		dn.reload()
 
-		sabb = frappe.get_doc("Serial and Batch Bundle", dn.items[0].serial_and_batch_bundle)
-		for entry in sabb.entries:
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import get_voucher_entries
+
+		entries = get_voucher_entries(
+			"Delivery Note", dn.name, dn.items[0].name, dn.items[0].warehouse, fields=["incoming_rate"]
+		)
+		for entry in entries:
 			self.assertEqual(entry.incoming_rate, 100)
 
 		make_stock_entry(
