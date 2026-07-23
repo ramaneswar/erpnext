@@ -3223,41 +3223,39 @@ def update_available_batches(available_batches, *reserved_batches) -> None:
 
 
 def get_available_batches(kwargs):
-	stock_ledger_entry = frappe.qb.DocType("Stock Ledger Entry")
-	batch_ledger = frappe.qb.DocType("Serial and Batch Entry")
+	sll = frappe.qb.DocType("Stock Location Ledger")
 	batch_table = frappe.qb.DocType("Batch")
 
 	query = (
-		frappe.qb.from_(stock_ledger_entry)
-		.inner_join(batch_ledger)
-		.on(stock_ledger_entry.serial_and_batch_bundle == batch_ledger.parent)
+		frappe.qb.from_(sll)
 		.inner_join(batch_table)
-		.on(batch_ledger.batch_no == batch_table.name)
+		.on(sll.batch_no == batch_table.name)
 		.select(
-			batch_ledger.batch_no,
-			batch_ledger.warehouse,
-			Sum(batch_ledger.qty).as_("qty"),
+			sll.batch_no,
+			sll.warehouse,
+			Sum(sll.qty).as_("qty"),
 			Max(batch_table.expiry_date).as_("expiry_date"),
 		)
 		.where(batch_table.disabled == 0)
-		.where(stock_ledger_entry.is_cancelled == 0)
-		.groupby(batch_ledger.batch_no, batch_ledger.warehouse)
+		.where(sll.is_cancelled == 0)
+		.where(sll.docstatus == 1)
+		.groupby(sll.batch_no, sll.warehouse)
 	)
 
 	if kwargs.get("company"):
-		query = query.where(stock_ledger_entry.company == kwargs.get("company"))
+		query = query.where(sll.company == kwargs.get("company"))
 
 	if not kwargs.get("for_stock_levels"):
 		query = query.where((batch_table.expiry_date >= today()) | (batch_table.expiry_date.isnull()))
 
 	if kwargs.get("posting_datetime"):
-		timestamp_condition = stock_ledger_entry.posting_datetime <= kwargs.posting_datetime
+		timestamp_condition = sll.posting_datetime <= kwargs.posting_datetime
 
 		if kwargs.get("creation"):
-			timestamp_condition = stock_ledger_entry.posting_datetime < kwargs.posting_datetime
+			timestamp_condition = sll.posting_datetime < kwargs.posting_datetime
 
-			timestamp_condition |= (stock_ledger_entry.posting_datetime == kwargs.posting_datetime) & (
-				stock_ledger_entry.creation < kwargs.creation
+			timestamp_condition |= (sll.posting_datetime == kwargs.posting_datetime) & (
+				sll.creation < kwargs.creation
 			)
 
 		query = query.where(timestamp_condition)
@@ -3267,15 +3265,15 @@ def get_available_batches(kwargs):
 			continue
 
 		if isinstance(kwargs.get(field), list):
-			query = query.where(stock_ledger_entry[field].isin(kwargs.get(field)))
+			query = query.where(sll[field].isin(kwargs.get(field)))
 		else:
-			query = query.where(stock_ledger_entry[field] == kwargs.get(field))
+			query = query.where(sll[field] == kwargs.get(field))
 
 	if kwargs.get("batch_no"):
 		if isinstance(kwargs.batch_no, list):
-			query = query.where(batch_ledger.batch_no.isin(kwargs.batch_no))
+			query = query.where(sll.batch_no.isin(kwargs.batch_no))
 		else:
-			query = query.where(batch_ledger.batch_no == kwargs.batch_no)
+			query = query.where(sll.batch_no == kwargs.batch_no)
 
 	# order by aggregates (one row per batch_no+warehouse); raw columns aren't valid under GROUP BY on postgres
 	if kwargs.based_on == "LIFO":
@@ -3286,7 +3284,7 @@ def get_available_batches(kwargs):
 		query = query.orderby(Max(batch_table.creation))
 
 	if kwargs.get("ignore_voucher_nos"):
-		query = query.where(stock_ledger_entry.voucher_no.notin(kwargs.get("ignore_voucher_nos")))
+		query = query.where(sll.voucher_no.notin(kwargs.get("ignore_voucher_nos")))
 
 	data = query.run(as_dict=True)
 

@@ -944,7 +944,7 @@ class update_entries_after:
 			sle.voucher_type == "Stock Reconciliation"
 			and frappe.db.get_value(sle.voucher_type, sle.voucher_no, "set_posting_time") == 1
 		):
-			return not (sle.batch_no or sle.serial_no or sle.serial_and_batch_bundle)
+			return not (sle.batch_no or sle.serial_no or self.has_sll_native_bundle(sle))
 
 		return False
 
@@ -1080,7 +1080,7 @@ class update_entries_after:
 			# Inventory is always carried at the standard rate effective on the posting date;
 			# FIFO/Moving Average/serial-batch valuation is bypassed entirely.
 			self.process_standard_cost(sle)
-		elif sle.serial_and_batch_bundle or self.has_sll_native_bundle(sle):
+		elif self.has_sll_native_bundle(sle):
 			self.calculate_valuation_for_serial_batch_bundle(sle)
 		elif sle.serial_no and not self.args.get("sle_id"):
 			# Only run in reposting
@@ -1189,9 +1189,7 @@ class update_entries_after:
 
 		self.prev_sle_dict[key] = sle
 
-		if not self.args.get("sle_id") or (
-			sle.serial_and_batch_bundle and sle.auto_created_serial_and_batch_bundle
-		):
+		if not self.args.get("sle_id") or sle.auto_created_serial_and_batch_bundle:
 			self.update_outgoing_rate_on_transaction(sle)
 
 		if flt(old_stock_value_difference, self.currency_precision) == flt(
@@ -1290,15 +1288,15 @@ class update_entries_after:
 			total_amount, total_qty, avg_rate = resolve_bundle_valuation(
 				sle, prev_sle=self.wh_data, is_outward=is_outward
 			)
-			# Serial and Batch Bundle still gets created alongside SLL in this phase, and stays
-			# what not-yet-migrated readers see (e.g. Serial and Batch Bundle.avg_rate) - keep
-			# its aggregate fields in sync too.
-			frappe.db.set_value(
-				"Serial and Batch Bundle",
-				sle.serial_and_batch_bundle,
-				{"total_qty": total_qty, "avg_rate": avg_rate, "total_amount": total_amount},
-				update_modified=False,
-			)
+			if sle.serial_and_batch_bundle:
+				# Not-yet-migrated readers (e.g. Serial and Batch Bundle.avg_rate) still see the
+				# bundle document when one exists alongside SLL - keep its aggregates in sync too.
+				frappe.db.set_value(
+					"Serial and Batch Bundle",
+					sle.serial_and_batch_bundle,
+					{"total_qty": total_qty, "avg_rate": avg_rate, "total_amount": total_amount},
+					update_modified=False,
+				)
 
 		if stock_queue := frappe.get_all(
 			"Stock Location Ledger",
@@ -1607,11 +1605,7 @@ class update_entries_after:
 			self.recalculate_amounts_in_stock_entry(sle.voucher_no, sle.voucher_detail_no)
 
 	def is_manufacture_entry_with_sabb(self, sle):
-		if (
-			self.args.get("sle_id")
-			and sle.serial_and_batch_bundle
-			and sle.auto_created_serial_and_batch_bundle
-		):
+		if self.args.get("sle_id") and sle.auto_created_serial_and_batch_bundle:
 			purpose = frappe.get_cached_value("Stock Entry", sle.voucher_no, "purpose")
 			if purpose in ["Manufacture", "Repack"]:
 				return True

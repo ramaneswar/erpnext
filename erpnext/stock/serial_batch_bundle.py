@@ -4,13 +4,9 @@ import frappe
 from frappe import _, bold
 from frappe.model.naming import NamingSeries, parse_naming_series
 from frappe.query_builder.functions import Max, Sum
-from frappe.utils import add_days, cint, cstr, flt, get_link_to_form, getdate, now
+from frappe.utils import add_days, cint, cstr, flt, get_link_to_form, getdate, now, parse_json
 from pypika import Order
 
-from erpnext.stock.deprecated_serial_batch import (
-	DeprecatedBatchNoValuation,
-	DeprecatedSerialNoValuation,
-)
 from erpnext.stock.valuation import round_off_if_near_zero
 
 CONSUMED_SERIAL_NO_STOCK_ENTRY_PURPOSES = (
@@ -87,13 +83,10 @@ class SerialBatchBundle:
 	def process_serial_no(self):
 		if (
 			not self.sle.is_cancelled
-			and not self.sle.serial_and_batch_bundle
 			and self.item_details.has_serial_no == 1
 			and not self.has_sll_native_entries()
 		):
 			self.make_serial_batch_no_bundle()
-		elif not self.sle.is_cancelled:
-			self.validate_item_and_warehouse()
 
 	def is_material_transfer(self):
 		allowed_types = [
@@ -144,7 +137,7 @@ class SerialBatchBundle:
 			self.make_serial_batch_no_bundle_for_material_transfer()
 			return
 
-		sn_doc = SerialBatchCreation(
+		entries = SerialBatchCreation(
 			{
 				"item_code": self.item_code,
 				"warehouse": self.warehouse,
@@ -153,18 +146,16 @@ class SerialBatchBundle:
 				"voucher_no": self.sle.voucher_no,
 				"voucher_detail_no": self.sle.voucher_detail_no,
 				"qty": self.sle.actual_qty,
-				"avg_rate": self.sle.incoming_rate,
-				"total_amount": flt(self.sle.actual_qty) * flt(self.sle.incoming_rate),
 				"type_of_transaction": "Inward" if self.sle.actual_qty > 0 else "Outward",
 				"company": self.company,
 				"is_rejected": self.is_rejected_entry(),
 				"is_packed": self.is_packed_entry(),
 				"make_bundle_from_sle": 1,
-				"sle": self.sle,
 			}
-		).make_serial_and_batch_bundle()
+		).make_location_ledger_entries()
 
-		self.set_serial_and_batch_bundle(sn_doc)
+		if entries:
+			self.apply_ledger_entries(entries)
 
 	def validate_actual_qty(self, sn_doc):
 		link = get_link_to_form("Serial and Batch Bundle", sn_doc.name)
@@ -216,64 +207,77 @@ class SerialBatchBundle:
 			)
 			frappe.throw(_(error_msg))
 
-	def set_serial_and_batch_bundle(self, sn_doc):
+	def apply_ledger_entries(self, entries):
+		"""Sibling of the old set_serial_and_batch_bundle: composition is already persisted to
+		Stock Location Ledger by make_location_ledger_entries, so there's no bundle name left to
+		write back anywhere - only the auto-created flag and the display fields on the child row
+		still need updating."""
 		self.sle.auto_created_serial_and_batch_bundle = 1
-		self.sle.db_set({"serial_and_batch_bundle": sn_doc.name, "auto_created_serial_and_batch_bundle": 1})
+		self.sle.db_set({"auto_created_serial_and_batch_bundle": 1})
 
-		if sn_doc.is_rejected:
-			frappe.db.set_value(
-				self.child_doctype,
+		if self.is_rejected_entry():
+			return
+
+		values_to_update = {}
+
+		if self.sle.actual_qty < 0 and self.is_material_transfer():
+			basic_rate = flt(self.sle.incoming_rate)
+			ste_detail = frappe.db.get_value(
+				"Stock Entry Detail",
 				self.sle.voucher_detail_no,
-				"rejected_serial_and_batch_bundle",
-				sn_doc.name,
+				["additional_cost", "landed_cost_voucher_amount", "transfer_qty"],
+				as_dict=True,
 			)
-		else:
-			values_to_update = {
-				"serial_and_batch_bundle": sn_doc.name,
-			}
 
-			if self.sle.actual_qty < 0 and self.is_material_transfer():
-				basic_rate = flt(sn_doc.avg_rate)
-				ste_detail = frappe.db.get_value(
-					"Stock Entry Detail",
-					self.sle.voucher_detail_no,
-					["additional_cost", "landed_cost_voucher_amount", "transfer_qty"],
-					as_dict=True,
-				)
+			additional_cost = 0.0
 
-				additional_cost = 0.0
+			if ste_detail:
+				additional_cost = (
+					flt(ste_detail.additional_cost) + flt(ste_detail.landed_cost_voucher_amount)
+				) / flt(ste_detail.transfer_qty)
 
-				if ste_detail:
-					additional_cost = (
-						flt(ste_detail.additional_cost) + flt(ste_detail.landed_cost_voucher_amount)
-					) / flt(ste_detail.transfer_qty)
+			values_to_update["basic_rate"] = basic_rate
+			values_to_update["valuation_rate"] = basic_rate + additional_cost
 
-				values_to_update["basic_rate"] = basic_rate
-				values_to_update["valuation_rate"] = basic_rate + additional_cost
+		if not frappe.get_single_value(
+			"Stock Settings", "do_not_update_serial_batch_on_creation_of_auto_bundle"
+		):
+			serial_nos = [d["serial_no"] for d in entries if d.get("serial_no")]
+			batch_nos = list(dict.fromkeys(d["batch_no"] for d in entries if d.get("batch_no")))
+			if serial_nos:
+				values_to_update["serial_no"] = ",".join(cstr(sn) for sn in serial_nos)
+			elif len(batch_nos) == 1:
+				values_to_update["batch_no"] = batch_nos[0]
 
-			if not frappe.get_single_value(
-				"Stock Settings", "do_not_update_serial_batch_on_creation_of_auto_bundle"
-			):
-				if sn_doc.has_serial_no:
-					values_to_update["serial_no"] = ",".join(cstr(d.serial_no) for d in sn_doc.entries)
-				elif sn_doc.has_batch_no and len(sn_doc.entries) == 1:
-					values_to_update["batch_no"] = sn_doc.entries[0].batch_no
+		if not values_to_update:
+			return
 
-			doctype = self.child_doctype
-			name = self.sle.voucher_detail_no
-			if sn_doc.is_packed:
-				doctype = "Packed Item"
-				name = frappe.db.get_value(
-					"Packed Item",
-					{
-						"parent_detail_docname": sn_doc.voucher_detail_no,
-						"item_code": self.sle.item_code,
-						"serial_and_batch_bundle": ("is", "not set"),
-					},
-					"name",
-				)
+		doctype = self.child_doctype
+		name = self.sle.voucher_detail_no
+		if self.is_packed_entry():
+			doctype = "Packed Item"
+			name = self.get_packed_item_row()
 
+		if name:
 			frappe.db.set_value(doctype, name, values_to_update)
+
+	def get_packed_item_row(self):
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import has_bundled_entries
+
+		candidates = frappe.get_all(
+			"Packed Item",
+			filters={"parent_detail_docname": self.sle.voucher_detail_no, "item_code": self.sle.item_code},
+			pluck="name",
+			order_by="idx asc",
+		)
+		if not candidates:
+			return None
+
+		for name in candidates:
+			if not has_bundled_entries(self.sle.voucher_type, self.sle.voucher_no, name, self.sle.warehouse):
+				return name
+
+		return candidates[0]
 
 	@property
 	def child_doctype(self):
@@ -312,7 +316,6 @@ class SerialBatchBundle:
 	def process_batch_no(self):
 		if (
 			not self.sle.is_cancelled
-			and not self.sle.serial_and_batch_bundle
 			and self.item_details.has_batch_no == 1
 			and not self.has_sll_native_entries()
 			and (
@@ -326,8 +329,6 @@ class SerialBatchBundle:
 			)
 		):
 			self.make_serial_batch_no_bundle()
-		elif not self.sle.is_cancelled:
-			self.validate_item_and_warehouse()
 
 	def has_sll_native_entries(self):
 		# A migrated creation path (upsert_draft_ledger_entries) never populates
@@ -347,26 +348,6 @@ class SerialBatchBundle:
 		return get_serial_nos_for_voucher(
 			self.sle.voucher_type, self.sle.voucher_no, self.sle.voucher_detail_no, self.sle.warehouse
 		)
-
-	def validate_item_and_warehouse(self):
-		if self.sle.serial_and_batch_bundle and not frappe.db.exists(
-			"Serial and Batch Bundle",
-			{
-				"name": self.sle.serial_and_batch_bundle,
-				"item_code": self.item_code,
-				"warehouse": self.warehouse,
-				"voucher_no": self.sle.voucher_no,
-			},
-		):
-			msg = f"""
-					The Serial and Batch Bundle
-					{bold(self.sle.serial_and_batch_bundle)}
-					does not belong to Item {bold(self.item_code)}
-					or Warehouse {bold(self.warehouse)}
-					or {self.sle.voucher_type} no {bold(self.sle.voucher_no)}
-				"""
-
-			frappe.throw(_(msg))
 
 	def delink_serial_and_batch_bundle(self):
 		if self.is_pos_or_asset_repair_transaction():
@@ -559,12 +540,17 @@ class SerialBatchBundle:
 	def update_serial_no_status_for_stock_reco(self, serial_nos):
 		for serial_no in serial_nos:
 			sle_doctype = frappe.qb.DocType("Stock Ledger Entry")
-			sn_table = frappe.qb.DocType("Serial and Batch Entry")
+			sll_table = frappe.qb.DocType("Stock Location Ledger")
 
 			query = (
 				frappe.qb.from_(sle_doctype)
-				.inner_join(sn_table)
-				.on(sle_doctype.serial_and_batch_bundle == sn_table.parent)
+				.inner_join(sll_table)
+				.on(
+					(sle_doctype.voucher_type == sll_table.voucher_type)
+					& (sle_doctype.voucher_no == sll_table.voucher_no)
+					& (sle_doctype.voucher_detail_no == sll_table.voucher_detail_no)
+					& (sle_doctype.warehouse == sll_table.warehouse)
+				)
 				.select(
 					sle_doctype.warehouse,
 					sle_doctype.actual_qty,
@@ -576,9 +562,9 @@ class SerialBatchBundle:
 					sle_doctype.company,
 				)
 				.where(
-					(sn_table.serial_no == serial_no)
+					(sll_table.serial_no == serial_no)
 					& (sle_doctype.is_cancelled == 0)
-					& (sn_table.docstatus == 1)
+					& (sll_table.docstatus == 1)
 				)
 				.orderby(sle_doctype.posting_datetime, order=Order.desc)
 				.orderby(sle_doctype.creation, order=Order.desc)
@@ -694,7 +680,7 @@ def get_serial_or_batch_nos(bundle):
 		return html
 
 
-class SerialNoValuation(DeprecatedSerialNoValuation):
+class SerialNoValuation:
 	def __init__(self, **kwargs):
 		for key, value in kwargs.items():
 			setattr(self, key, value)
@@ -704,14 +690,11 @@ class SerialNoValuation(DeprecatedSerialNoValuation):
 
 	def calculate_stock_value_change(self):
 		if flt(self.sle.actual_qty) > 0:
-			self.stock_value_change = frappe.get_cached_value(
-				"Serial and Batch Bundle", self.sle.serial_and_batch_bundle, "total_amount"
-			)
+			self.stock_value_change = flt(self.sle.actual_qty) * flt(self.sle.incoming_rate)
 
 		else:
 			self.serial_no_incoming_rate = defaultdict(float)
 			self.stock_value_change = 0.0
-			self.old_serial_nos = []
 
 			serial_nos = self.get_serial_nos()
 			if not serial_nos:
@@ -721,13 +704,10 @@ class SerialNoValuation(DeprecatedSerialNoValuation):
 			for serial_no in serial_nos:
 				incoming_rate = result.get(serial_no)
 				if incoming_rate is None:
-					self.old_serial_nos.append(serial_no)
 					continue
 
 				self.stock_value_change += incoming_rate
 				self.serial_no_incoming_rate[serial_no] += incoming_rate
-
-			self.calculate_stock_value_from_deprecarated_ledgers()
 
 	def get_serial_no_wise_incoming_rate(self, serial_nos):
 		bundle_child = frappe.qb.DocType("Stock Location Ledger")
@@ -862,7 +842,7 @@ def is_rejected(voucher_type, voucher_detail_no, warehouse):
 	return False
 
 
-class BatchNoValuation(DeprecatedBatchNoValuation):
+class BatchNoValuation:
 	def __init__(self, **kwargs):
 		for key, value in kwargs.items():
 			setattr(self, key, value)
@@ -876,9 +856,7 @@ class BatchNoValuation(DeprecatedBatchNoValuation):
 
 	def calculate_avg_rate(self):
 		if flt(self.sle.actual_qty) > 0:
-			self.stock_value_change = frappe.get_cached_value(
-				"Serial and Batch Bundle", self.sle.serial_and_batch_bundle, "total_amount"
-			)
+			self.stock_value_change = flt(self.sle.actual_qty) * flt(self.sle.incoming_rate)
 		else:
 			# Serialize concurrent valuations of this (item, warehouse) on postgres. MariaDB's
 			# grouped FOR UPDATE + gap locks do this via the history reads below; postgres has no
@@ -899,7 +877,6 @@ class BatchNoValuation(DeprecatedBatchNoValuation):
 				self.stock_value_differece[ledger.batch_no] += flt(ledger.incoming_rate)
 				self.available_qty[ledger.batch_no] += flt(ledger.qty)
 
-			self.calculate_avg_rate_from_deprecarated_ledgers()
 			self.calculate_avg_rate_for_non_batchwise_valuation()
 			self.set_stock_value_difference()
 
@@ -985,6 +962,177 @@ class BatchNoValuation(DeprecatedBatchNoValuation):
 			return self.sle.batch_nos
 
 		return get_batch_nos(self.sle.serial_and_batch_bundle)
+
+	def calculate_avg_rate_for_non_batchwise_valuation(self):
+		if not self.non_batchwise_valuation_batches:
+			return
+
+		self.non_batchwise_balance_value = defaultdict(float)
+		self.non_batchwise_balance_qty = defaultdict(float)
+
+		self.set_balance_value_for_non_batchwise_valuation_batches()
+
+		for batch_no, ledger in self.batch_nos.items():
+			if batch_no not in self.non_batchwise_valuation_batches:
+				continue
+
+			if not self.non_batchwise_balance_qty:
+				continue
+
+			if not self.non_batchwise_balance_qty.get(batch_no):
+				self.batch_avg_rate[batch_no] = 0.0
+				self.stock_value_differece[batch_no] = 0.0
+			else:
+				self.batch_avg_rate[batch_no] = (
+					self.non_batchwise_balance_value[batch_no] / self.non_batchwise_balance_qty[batch_no]
+				)
+				self.stock_value_differece[batch_no] = self.non_batchwise_balance_value
+
+			stock_value_change = self.batch_avg_rate[batch_no] * ledger.qty
+			self.stock_value_change += stock_value_change
+
+			self.non_batchwise_balance_value[batch_no] -= stock_value_change
+			self.non_batchwise_balance_qty[batch_no] -= ledger.qty
+
+			frappe.db.set_value(
+				"Stock Location Ledger",
+				ledger.name,
+				{
+					"stock_value_difference": stock_value_change,
+					"incoming_rate": self.batch_avg_rate[batch_no],
+				},
+			)
+
+	def set_balance_value_for_non_batchwise_valuation_batches(self):
+		if hasattr(self, "prev_sle"):
+			self.last_sle = self.prev_sle
+		else:
+			self.last_sle = self.get_last_sle_for_non_batch()
+
+		if self.last_sle and self.last_sle.stock_queue:
+			self.stock_queue = self.last_sle.stock_queue
+			if isinstance(self.stock_queue, str):
+				self.stock_queue = parse_json(self.stock_queue) or []
+
+		self.set_balance_value_from_sl_entries()
+
+	def set_balance_value_from_sl_entries(self) -> None:
+		from erpnext.stock.utils import get_combine_datetime
+
+		child = frappe.qb.DocType("Stock Location Ledger")
+		batch = frappe.qb.DocType("Batch")
+
+		posting_datetime = self.sle.posting_datetime
+		if not posting_datetime and self.sle.posting_date:
+			posting_datetime = get_combine_datetime(self.sle.posting_date, self.sle.posting_time)
+
+		timestamp_condition = child.posting_datetime < posting_datetime
+
+		if self.sle.creation:
+			timestamp_condition |= (child.posting_datetime == posting_datetime) & (
+				child.creation < self.sle.creation
+			)
+
+		conditions = (
+			(child.item_code == self.sle.item_code)
+			& (child.warehouse == self.sle.warehouse)
+			& (child.batch_no.isnotnull())
+			& (child.docstatus == 1)
+			& (child.type_of_transaction.isin(["Inward", "Outward"]))
+			& (child.batch_no.isin(self.non_batchwise_valuation_batches))
+			& timestamp_condition
+		)
+		if self.sle.voucher_detail_no:
+			conditions &= child.voucher_detail_no != self.sle.voucher_detail_no
+		elif self.sle.voucher_no:
+			conditions &= child.voucher_no != self.sle.voucher_no
+
+		conditions &= child.voucher_type != "Pick List"
+
+		# MariaDB carries a row lock on the grouped query below; on postgres the caller
+		# (calculate_avg_rate) serializes via a txn-scoped advisory lock on (item, warehouse).
+		query = (
+			frappe.qb.from_(child)
+			.inner_join(batch)
+			.on(child.batch_no == batch.name)
+			.select(
+				child.batch_no,
+				Sum(child.qty).as_("batch_qty"),
+				Sum(child.stock_value_difference).as_("batch_value"),
+			)
+			.where(conditions)
+			.groupby(child.batch_no)
+		)
+
+		# Moving Average items with no Use Batch wise Valuation but want to use batch wise valuation
+		moving_avg_item_non_batch_value = False
+		if valuation_method := self.get_valuation_method(self.sle.item_code):
+			if valuation_method == "Moving Average" and not frappe.db.get_single_value(
+				"Stock Settings", "do_not_use_batchwise_valuation"
+			):
+				query = query.where(batch.use_batchwise_valuation == 0)
+				moving_avg_item_non_batch_value = True
+
+		if frappe.db.db_type != "postgres":
+			query = query.for_update()
+
+		batch_data = query.run(as_dict=True)
+		for d in batch_data:
+			self.available_qty[d.batch_no] += flt(d.batch_qty)
+			if moving_avg_item_non_batch_value:
+				self.non_batchwise_balance_qty[d.batch_no] += flt(d.batch_qty)
+				self.non_batchwise_balance_value[d.batch_no] += flt(d.batch_value)
+
+		if moving_avg_item_non_batch_value:
+			return
+
+		if not self.last_sle:
+			return
+
+		for batch_no in self.available_qty:
+			self.non_batchwise_balance_value[batch_no] = flt(self.last_sle.stock_value)
+			self.non_batchwise_balance_qty[batch_no] = flt(self.last_sle.qty_after_transaction)
+
+	def get_last_sle_for_non_batch(self):
+		sle = frappe.qb.DocType("Stock Ledger Entry")
+
+		timestamp_condition = sle.posting_datetime < self.sle.posting_datetime
+
+		if self.sle.creation:
+			timestamp_condition |= (sle.posting_datetime == self.sle.posting_datetime) & (
+				sle.creation < self.sle.creation
+			)
+
+		query = (
+			frappe.qb.from_(sle)
+			.select(
+				sle.stock_value,
+				sle.qty_after_transaction,
+				sle.stock_queue,
+			)
+			.where(
+				(sle.item_code == self.sle.item_code)
+				& (sle.warehouse == self.sle.warehouse)
+				& (sle.is_cancelled == 0)
+			)
+			.where(timestamp_condition)
+			.orderby(sle.posting_datetime, order=Order.desc)
+			.orderby(sle.creation, order=Order.desc)
+			.for_update()
+			.limit(1)
+		)
+
+		if self.sle.name:
+			query = query.where(sle.name != self.sle.name)
+
+		data = query.run(as_dict=True)
+
+		return data[0] if data else frappe._dict()
+
+	def get_valuation_method(self, item_code):
+		from erpnext.stock.utils import get_valuation_method
+
+		return get_valuation_method(item_code, self.sle.company)
 
 	def set_stock_value_difference(self):
 		for batch_no, ledger in self.batch_nos.items():
@@ -1544,24 +1692,16 @@ class SerialBatchCreation:
 
 	def create_batch(self):
 		from erpnext.stock.doctype.batch.batch import make_batch
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import get_voucher_entries
 
-		if hasattr(self, "is_rejected") and self.is_rejected:
-			bundle = frappe.db.get_value(
-				"Serial and Batch Bundle",
-				{
-					"voucher_no": self.voucher_no,
-					"voucher_type": self.voucher_type,
-					"voucher_detail_no": self.voucher_detail_no,
-					"is_rejected": 0,
-					"docstatus": 1,
-					"is_cancelled": 0,
-				},
-				"name",
-			)
-
-			if bundle:
-				if batch_no := frappe.db.get_value("Serial and Batch Entry", {"parent": bundle}, "batch_no"):
-					return batch_no
+		if self.get("is_rejected"):
+			# The non-rejected leg of the same voucher_detail_no (a different warehouse) already
+			# picked/created a batch - reuse it instead of minting a second batch for one receipt.
+			for entry in get_voucher_entries(
+				self.voucher_type, self.voucher_no, self.voucher_detail_no, fields=["batch_no", "warehouse"]
+			):
+				if entry.batch_no and entry.warehouse != self.warehouse:
+					return entry.batch_no
 
 		return make_batch(
 			frappe._dict(
@@ -1726,26 +1866,25 @@ def throw_negative_batch_validation(batch_no, qty):
 
 
 def get_batchwise_qty(voucher_type, voucher_no):
-	bundles = frappe.get_all(
-		"Serial and Batch Bundle",
-		filters={"voucher_no": voucher_no, "voucher_type": voucher_type, "docstatus": (">", 0)},
-		pluck="name",
-	)
-	if not bundles:
+	# docstatus > 0 (not is_cancelled == 0): a cancellation must reverse the exact qty a
+	# submitted row carried, so already-cancelled rows still need to be counted here.
+	table = frappe.qb.DocType("Stock Location Ledger")
+	rows = (
+		frappe.qb.from_(table)
+		.select(table.batch_no, Sum(table.qty).as_("qty"))
+		.where(
+			(table.voucher_type == voucher_type)
+			& (table.voucher_no == voucher_no)
+			& (table.docstatus > 0)
+			& (table.batch_no.isnotnull())
+		)
+		.groupby(table.batch_no)
+	).run(as_dict=True)
+
+	if not rows:
 		return
 
-	batches = frappe.get_all(
-		"Serial and Batch Entry",
-		filters={"parent": ("in", bundles), "batch_no": ("is", "set")},
-		fields=["batch_no", {"SUM": "qty", "as": "qty"}],
-		group_by="batch_no",
-		as_list=1,
-	)
-
-	if not batches:
-		return frappe._dict({})
-
-	return frappe._dict(batches)
+	return frappe._dict({row.batch_no: row.qty for row in rows})
 
 
 def get_serial_batch_list_from_item(item):

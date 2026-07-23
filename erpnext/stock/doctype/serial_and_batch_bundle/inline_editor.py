@@ -4,14 +4,21 @@
 import frappe
 from frappe import _
 from frappe.query_builder.functions import Count, Sum
-from frappe.utils import cint, flt, parse_json
+from frappe.utils import cint, flt, nowtime, parse_json, today
 
 from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import (
-	create_serial_batch_no_ledgers,
+	combine_datetime,
+	get_batch,
 	get_type_of_transaction,
 	make_batch_nos,
 	make_serial_nos,
 )
+from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+	delete_draft_ledgers,
+	get_voucher_entries,
+	upsert_draft_ledger_entries,
+)
+from erpnext.stock.serial_batch_bundle import SerialBatchCreation
 
 SUPPORTED_VOUCHER_TYPES = frozenset(
 	[
@@ -30,16 +37,38 @@ SUPPORTED_VOUCHER_TYPES = frozenset(
 )
 
 
+def get_ledger_warehouse(child_row):
+	if child_row.get("is_rejected"):
+		return child_row.get("rejected_warehouse")
+
+	return child_row.get("warehouse") or child_row.get("s_warehouse") or child_row.get("t_warehouse")
+
+
 @frappe.whitelist()
-def get_bundle_entries(bundle: str, start: int = 0, page_length: int = 50, search: str | None = None):
-	frappe.has_permission("Serial and Batch Bundle", "read", doc=bundle, throw=True)
+def get_ledger_entries(
+	voucher_type: str,
+	voucher_no: str,
+	voucher_detail_no: str,
+	warehouse: str,
+	start: int = 0,
+	page_length: int = 50,
+	search: str | None = None,
+):
+	frappe.has_permission(voucher_type, "read", doc=voucher_no, throw=True)
 	page_length = min(cint(page_length) or 50, 500)
 
-	table = frappe.qb.DocType("Serial and Batch Entry")
+	table = frappe.qb.DocType("Stock Location Ledger")
 	query = (
 		frappe.qb.from_(table)
 		.select(table.name, table.serial_no, table.batch_no, table.qty)
-		.where(table.parent == bundle)
+		.where(
+			(table.voucher_type == voucher_type)
+			& (table.voucher_no == voucher_no)
+			& (table.voucher_detail_no == voucher_detail_no)
+			& (table.warehouse == warehouse)
+			& (table.is_cancelled == 0)
+			& (table.docstatus < 2)
+		)
 		.orderby(table.idx)
 		.limit(page_length)
 		.offset(cint(start))
@@ -50,23 +79,32 @@ def get_bundle_entries(bundle: str, start: int = 0, page_length: int = 50, searc
 		query = query.where((table.serial_no.like(search_term)) | (table.batch_no.like(search_term)))
 
 	entries = query.run(as_dict=True)
-	summary = get_bundle_summary(bundle)
+	for entry in entries:
+		entry.qty = abs(flt(entry.qty))
+
+	summary = get_ledger_summary(voucher_type, voucher_no, voucher_detail_no, warehouse)
 	summary["entries"] = entries
 
 	return summary
 
 
-def get_bundle_summary(bundle):
-	table = frappe.qb.DocType("Serial and Batch Entry")
+def get_ledger_summary(voucher_type, voucher_no, voucher_detail_no, warehouse):
+	table = frappe.qb.DocType("Stock Location Ledger")
 	row = (
 		frappe.qb.from_(table)
 		.select(Count(table.name).as_("total_count"), Sum(table.qty).as_("total_qty"))
-		.where(table.parent == bundle)
+		.where(
+			(table.voucher_type == voucher_type)
+			& (table.voucher_no == voucher_no)
+			& (table.voucher_detail_no == voucher_detail_no)
+			& (table.warehouse == warehouse)
+			& (table.is_cancelled == 0)
+			& (table.docstatus < 2)
+		)
 	).run(as_dict=True)[0]
 
 	return frappe._dict(
 		{
-			"bundle": bundle,
 			"total_count": cint(row.total_count),
 			"total_qty": abs(flt(row.total_qty)),
 		}
@@ -74,23 +112,29 @@ def get_bundle_summary(bundle):
 
 
 @frappe.whitelist()
-def download_bundle_entries_csv(bundle: str):
+def download_ledger_entries_csv(voucher_type: str, voucher_no: str, voucher_detail_no: str, warehouse: str):
 	from frappe.utils.csvutils import build_csv_response
 
-	frappe.has_permission("Serial and Batch Bundle", "read", doc=bundle, throw=True)
-	doc = frappe.get_doc("Serial and Batch Bundle", bundle)
-	item = frappe.get_cached_value("Item", doc.item_code, ["has_serial_no", "has_batch_no"], as_dict=True)
+	frappe.has_permission(voucher_type, "read", doc=voucher_no, throw=True)
+	item_code = frappe.db.get_value(
+		"Stock Location Ledger",
+		{"voucher_type": voucher_type, "voucher_no": voucher_no, "voucher_detail_no": voucher_detail_no},
+		"item_code",
+	)
+	item = frappe.get_cached_value("Item", item_code, ["has_serial_no", "has_batch_no"], as_dict=True)
+
+	entries = get_voucher_entries(voucher_type, voucher_no, voucher_detail_no, warehouse)
 
 	rows = [get_csv_columns(item)]
-	for entry in doc.entries:
+	for entry in entries:
 		if item.has_serial_no and item.has_batch_no:
-			rows.append([entry.serial_no, entry.batch_no, abs(entry.qty)])
+			rows.append([entry.serial_no, entry.batch_no, abs(flt(entry.qty))])
 		elif item.has_batch_no:
-			rows.append([entry.batch_no, abs(entry.qty)])
+			rows.append([entry.batch_no, abs(flt(entry.qty))])
 		else:
 			rows.append([entry.serial_no])
 
-	build_csv_response(rows, f"{bundle}-entries")
+	build_csv_response(rows, f"{voucher_detail_no}-entries")
 
 
 def get_csv_columns(item):
@@ -117,28 +161,106 @@ def upsert_bundle_entries(
 	deleted = parse_json(deleted) or []
 
 	validate_parent_document(child_row, doc)
+	frappe.has_permission(doc.get("doctype"), "write", throw=True)
 
-	bundle_field = (
-		"rejected_serial_and_batch_bundle" if child_row.get("is_rejected") else "serial_and_batch_bundle"
+	voucher_type = doc.get("doctype")
+	voucher_no = doc.get("name")
+	voucher_detail_no = child_row.get("name")
+	warehouse = get_ledger_warehouse(child_row)
+
+	final_rows = merge_ledger_entries(
+		voucher_type, voucher_no, voucher_detail_no, warehouse, entries, deleted, cint(replace)
 	)
-	bundle_name = child_row.get(bundle_field)
-	if bundle_name and frappe.db.exists("Serial and Batch Bundle", bundle_name):
-		bundle = apply_incremental_changes(bundle_name, child_row, entries, deleted, cint(replace))
-		if not bundle.entries:
-			remove_empty_bundle(bundle, child_row, bundle_field)
-			return frappe._dict({"bundle": None, "total_count": 0, "total_qty": 0})
-	else:
-		if not entries:
-			frappe.throw(_("Please add at least one Serial No or Batch to save"))
 
-		frappe.has_permission(doc.get("doctype"), "write", throw=True)
-		if get_type_of_transaction(doc, child_row) == "Inward":
-			make_serial_nos(child_row.item_code, entries)
-			make_batch_nos(child_row.item_code, entries)
+	if not final_rows:
+		delete_draft_ledgers(voucher_type, voucher_no, voucher_detail_no, warehouse)
+		return frappe._dict({"has_entries": False, "total_count": 0, "total_qty": 0})
 
-		bundle = create_serial_batch_no_ledgers(entries, child_row, doc)
+	type_of_transaction = get_type_of_transaction(doc, child_row)
+	item_code = child_row.get("rm_item_code") or child_row.get("item_code")
 
-	return get_bundle_summary(bundle.name)
+	if type_of_transaction == "Inward":
+		make_serial_nos(item_code, final_rows)
+		make_batch_nos(item_code, final_rows)
+		fill_shared_batch_for_serial_only_rows(item_code, final_rows)
+
+	serial_nos = [row["serial_no"] for row in final_rows if row.get("serial_no")]
+	batches = frappe._dict()
+	for row in final_rows:
+		if row.get("batch_no"):
+			batches[row["batch_no"]] = flt(batches.get(row["batch_no"])) + (flt(row.get("qty")) or 1.0)
+
+	total_qty = sum(flt(row.get("qty")) or 1.0 for row in final_rows)
+	sign = 1 if type_of_transaction == "Inward" else -1
+
+	SerialBatchCreation(
+		{
+			"item_code": item_code,
+			"warehouse": warehouse,
+			"posting_datetime": combine_datetime(
+				doc.get("posting_date") or today(), doc.get("posting_time") or nowtime()
+			),
+			"voucher_type": voucher_type,
+			"voucher_no": voucher_no,
+			"voucher_detail_no": voucher_detail_no,
+			"qty": total_qty * sign,
+			"type_of_transaction": type_of_transaction,
+			"company": doc.get("company"),
+			"is_rejected": cint(child_row.get("is_rejected")),
+		}
+	).make_location_ledger_entries(serial_nos=serial_nos or None, batch_nos=batches or None)
+
+	return get_ledger_summary(voucher_type, voucher_no, voucher_detail_no, warehouse)
+
+
+def fill_shared_batch_for_serial_only_rows(item_code, rows):
+	"""Manual entry may give only serial numbers for a serial+batch item, leaving batch_no
+	blank - mint one shared batch for the whole set instead of leaving it unbatched."""
+	if not frappe.get_cached_value("Item", item_code, "has_batch_no"):
+		return
+
+	if not any(row.get("serial_no") for row in rows) or any(row.get("batch_no") for row in rows):
+		return
+
+	batch_no = get_batch(item_code)
+	for row in rows:
+		row["batch_no"] = batch_no
+
+
+def merge_ledger_entries(voucher_type, voucher_no, voucher_detail_no, warehouse, entries, deleted, replace):
+	"""Applies the same add/update/delete semantics the grid UI expects, but against plain
+	Stock Location Ledger draft rows instead of a Serial and Batch Bundle's child table."""
+	existing = get_voucher_entries(
+		voucher_type,
+		voucher_no,
+		voucher_detail_no,
+		warehouse,
+		fields=["name", "serial_no", "batch_no", "qty"],
+	)
+	for row in existing:
+		row["qty"] = abs(flt(row.get("qty")))
+
+	if replace:
+		return [{key: value for key, value in row.items() if key != "name"} for row in entries]
+
+	rows_by_name = {row["name"]: row for row in existing if row.get("name")}
+	if deleted:
+		rows_by_name = {name: row for name, row in rows_by_name.items() if name not in deleted}
+
+	for row in entries:
+		name = row.get("name")
+		if name and name in rows_by_name:
+			target = rows_by_name[name]
+			if row.get("qty") is not None:
+				target["qty"] = flt(row.get("qty")) or 1.0
+			if row.get("batch_no"):
+				target["batch_no"] = row.get("batch_no")
+			if row.get("serial_no"):
+				target["serial_no"] = row.get("serial_no")
+		else:
+			rows_by_name[f"new-{len(rows_by_name)}-{row.get('serial_no') or row.get('batch_no')}"] = dict(row)
+
+	return list(rows_by_name.values())
 
 
 def validate_parent_document(child_row, doc):
@@ -149,73 +271,3 @@ def validate_parent_document(child_row, doc):
 
 	if child_row.get("parenttype") != doc.get("doctype"):
 		frappe.throw(_("The selected row does not belong to the {0}").format(doc.get("doctype")))
-
-
-def remove_empty_bundle(bundle, child_row, bundle_field):
-	child_doctype, child_name = child_row.get("doctype"), child_row.get("name")
-	if (
-		child_name
-		and child_doctype
-		and frappe.get_meta(child_doctype).has_field(bundle_field)
-		and frappe.db.exists(child_doctype, {"name": child_name, bundle_field: bundle.name})
-	):
-		frappe.db.set_value(child_doctype, child_name, bundle_field, None)
-
-	bundle.delete(ignore_permissions=True)
-
-
-def apply_incremental_changes(bundle_name, child_row, entries, deleted, replace=0):
-	frappe.has_permission("Serial and Batch Bundle", "write", doc=bundle_name, throw=True)
-	bundle = frappe.get_doc("Serial and Batch Bundle", bundle_name)
-
-	if bundle.docstatus == 1:
-		frappe.throw(
-			_("Serial and Batch Bundle {0} is submitted and its entries cannot be modified.").format(
-				frappe.bold(bundle_name)
-			)
-		)
-
-	sign = 1 if bundle.type_of_transaction == "Inward" else -1
-
-	if replace:
-		bundle.set("entries", [])
-		deleted = []
-		entries = [{key: value for key, value in row.items() if key != "name"} for row in entries]
-
-	if deleted:
-		bundle.entries = [d for d in bundle.entries if d.name not in deleted]
-
-	existing = {d.name: d for d in bundle.entries}
-	new_rows = [frappe._dict(row) for row in entries if not row.get("name")]
-
-	for row in entries:
-		if row.get("name") and row["name"] in existing:
-			entry = existing[row["name"]]
-			if row.get("qty") is not None:
-				entry.qty = (flt(row.get("qty")) or 1.0) * sign
-			if row.get("batch_no"):
-				entry.batch_no = row.get("batch_no")
-			if row.get("serial_no"):
-				entry.serial_no = row.get("serial_no")
-
-	if entries and bundle.type_of_transaction == "Inward":
-		incoming = [frappe._dict(row) for row in entries]
-		make_serial_nos(child_row.item_code, incoming)
-		make_batch_nos(child_row.item_code, incoming)
-
-	for row in new_rows:
-		bundle.append(
-			"entries",
-			{
-				"qty": (flt(row.qty) or 1.0) * sign,
-				"warehouse": bundle.warehouse,
-				"batch_no": row.batch_no,
-				"serial_no": row.serial_no,
-			},
-		)
-
-	if not bundle.entries:
-		return bundle
-
-	bundle.save(ignore_permissions=True)
-	return bundle

@@ -8,11 +8,7 @@ from frappe.utils import ceil, cint, flt, get_link_to_form
 
 from erpnext.manufacturing.doctype.bom.bom import add_additional_cost
 from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
-from erpnext.stock.serial_batch_bundle import (
-	SerialBatchCreation,
-	get_batch_nos,
-	get_empty_batches_based_work_order,
-)
+from erpnext.stock.serial_batch_bundle import get_empty_batches_based_work_order
 from erpnext.stock.utils import get_combine_datetime
 
 from .stock_entry_base import BaseStockEntry
@@ -1175,6 +1171,8 @@ def ceil_qty_if_uom_has_whole_number(qty, stock_uom):
 
 @frappe.whitelist()
 def move_sample_to_retention_warehouse(company: str, items: str | list):
+	from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import get_voucher_entries
+
 	items = frappe.parse_json(items)
 
 	retention_warehouse = frappe.get_single_value("Stock Settings", "sample_retention_warehouse")
@@ -1184,88 +1182,84 @@ def move_sample_to_retention_warehouse(company: str, items: str | list):
 	stock_entry.set_stock_entry_type()
 
 	for item in items:
-		if item.get("sample_quantity") and item.get("serial_and_batch_bundle"):
-			_process_sample_item(stock_entry, item, retention_warehouse)
+		if not item.get("sample_quantity"):
+			continue
+
+		warehouse = item.get("t_warehouse") or item.get("warehouse")
+		entries = get_voucher_entries(
+			item.get("parenttype"),
+			item.get("parent"),
+			item.get("name"),
+			warehouse,
+			fields=["serial_no", "batch_no", "qty"],
+		)
+		if entries:
+			_process_sample_item(stock_entry, item, warehouse, entries, retention_warehouse)
 
 	if stock_entry.get("items"):
 		return stock_entry.as_dict()
 
 
-def _process_sample_item(stock_entry, item, retention_warehouse):
-	warehouse = item.get("t_warehouse") or item.get("warehouse")
-	sabb = _duplicate_sample_bundle(item, warehouse)
-	total_qty, sabe_list = _collect_sample_batches(sabb, item, warehouse)
+def _process_sample_item(stock_entry, item, warehouse, entries, retention_warehouse):
+	total_qty, serial_nos, batch_qty = _collect_sample_batches(item, warehouse, entries)
 	if total_qty:
-		_append_sample_entry(stock_entry, sabb, item, warehouse, retention_warehouse, total_qty, sabe_list)
+		_append_sample_entry(stock_entry, item, warehouse, retention_warehouse, serial_nos, batch_qty)
 
 
-def _duplicate_sample_bundle(item, warehouse):
-	return SerialBatchCreation(
-		{
-			"type_of_transaction": "Outward",
-			"serial_and_batch_bundle": item.get("serial_and_batch_bundle"),
-			"item_code": item.get("item_code"),
-			"warehouse": warehouse,
-			"do_not_save": True,
-		}
-	).duplicate_package()
+def _collect_sample_batches(item, warehouse, entries):
+	has_serial_no = frappe.get_cached_value("Item", item.get("item_code"), "has_serial_no")
+
+	batches = frappe._dict()
+	for entry in entries:
+		if entry.batch_no:
+			batches[entry.batch_no] = flt(batches.get(entry.batch_no)) + flt(entry.qty)
+
+	serial_nos, batch_qty, total_qty = [], frappe._dict(), 0
+	for batch_no in batches:
+		sample_quantity = validate_sample_quantity(
+			item.get("item_code"),
+			item.get("sample_quantity"),
+			item.get("transfer_qty") or item.get("qty"),
+			batch_no,
+		)
+		if not sample_quantity:
+			continue
+
+		if has_serial_no:
+			picked = [
+				entry.serial_no
+				for entry in entries
+				if entry.batch_no == batch_no
+				and entry.serial_no
+				and frappe.db.exists("Serial No", {"name": entry.serial_no, "warehouse": warehouse})
+			][: int(sample_quantity)]
+			serial_nos.extend(picked)
+			total_qty += len(picked)
+		else:
+			batch_qty[batch_no] = sample_quantity
+			total_qty += sample_quantity
+
+	return total_qty, serial_nos, batch_qty
 
 
-def _collect_sample_batches(sabb, item, warehouse):
-	batches = get_batch_nos(item.get("serial_and_batch_bundle"))
-	sabe_list, total_qty = [], 0
-	for batch_no in batches.keys():
-		qty, entries = _process_sample_batch(sabb, item, warehouse, batch_no)
-		total_qty += qty
-		sabe_list.extend(entries)
-	return total_qty, sabe_list
+def _append_sample_entry(stock_entry, item, warehouse, retention_warehouse, serial_nos, batch_qty):
+	base_row = {
+		"item_code": item.get("item_code"),
+		"s_warehouse": warehouse,
+		"t_warehouse": retention_warehouse,
+		"basic_rate": item.get("valuation_rate"),
+		"uom": item.get("uom"),
+		"stock_uom": item.get("stock_uom"),
+		"conversion_factor": item.get("conversion_factor") or 1.0,
+		"use_serial_batch_fields": 1,
+	}
 
+	if serial_nos:
+		stock_entry.append("items", {**base_row, "qty": len(serial_nos), "serial_no": "\n".join(serial_nos)})
+		return
 
-def _process_sample_batch(sabb, item, warehouse, batch_no):
-	sample_quantity = validate_sample_quantity(
-		item.get("item_code"),
-		item.get("sample_quantity"),
-		item.get("transfer_qty") or item.get("qty"),
-		batch_no,
-	)
-	sabe = next(entry for entry in sabb.entries if entry.batch_no == batch_no)
-	if not sample_quantity:
-		sabb.entries.remove(sabe)
-		return 0, []
-	return _apply_sample_quantity(sabb, sabe, warehouse, batch_no, sample_quantity)
-
-
-def _apply_sample_quantity(sabb, sabe, warehouse, batch_no, sample_quantity):
-	if sabb.has_serial_no:
-		entries = [
-			e
-			for e in sabb.entries
-			if e.batch_no == batch_no
-			and frappe.db.exists("Serial No", {"name": e.serial_no, "warehouse": warehouse})
-		][: int(sample_quantity)]
-		return len(entries), entries
-	sabe.qty = sample_quantity
-	return sample_quantity, []
-
-
-def _append_sample_entry(stock_entry, sabb, item, warehouse, retention_warehouse, total_qty, sabe_list):
-	if sabe_list:
-		sabb.entries = sabe_list
-	sabb.save()
-	stock_entry.append(
-		"items",
-		{
-			"item_code": item.get("item_code"),
-			"s_warehouse": warehouse,
-			"t_warehouse": retention_warehouse,
-			"qty": total_qty,
-			"basic_rate": item.get("valuation_rate"),
-			"uom": item.get("uom"),
-			"stock_uom": item.get("stock_uom"),
-			"conversion_factor": item.get("conversion_factor") or 1.0,
-			"serial_and_batch_bundle": sabb.name,
-		},
-	)
+	for batch_no, qty in batch_qty.items():
+		stock_entry.append("items", {**base_row, "qty": qty, "batch_no": batch_no})
 
 
 @frappe.whitelist()
