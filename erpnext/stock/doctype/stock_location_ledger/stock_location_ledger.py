@@ -2,6 +2,7 @@
 # For license information, please see license.txt
 
 import json
+from collections import defaultdict
 
 import frappe
 from frappe.model.document import Document
@@ -204,17 +205,20 @@ def make_draft_ledgers_from_bundle(bundle):
 	frappe.db.bulk_insert("Stock Location Ledger", list(SLL_INSERT_FIELDS), values, ignore_duplicates=True)
 
 
-def delete_draft_ledgers(voucher_type, voucher_no, voucher_detail_no, warehouse):
-	frappe.db.delete(
-		"Stock Location Ledger",
-		{
-			"voucher_type": voucher_type,
-			"voucher_no": voucher_no,
-			"voucher_detail_no": voucher_detail_no,
-			"warehouse": warehouse,
-			"docstatus": 0,
-		},
-	)
+def delete_draft_ledgers(voucher_type, voucher_no, voucher_detail_no, warehouse, is_outward=None):
+	filters = {
+		"voucher_type": voucher_type,
+		"voucher_no": voucher_no,
+		"voucher_detail_no": voucher_detail_no,
+		"warehouse": warehouse,
+		"docstatus": 0,
+	}
+	# Stock Reconciliation keeps a "current" (is_outward=1) and "new" (is_outward=0) leg alive
+	# side by side under the same voucher_detail_no - refreshing one must not delete the other.
+	if is_outward is not None:
+		filters["is_outward"] = cint(is_outward)
+
+	frappe.db.delete("Stock Location Ledger", filters)
 
 
 def upsert_draft_ledger_entries(
@@ -226,17 +230,20 @@ def upsert_draft_ledger_entries(
 	item_code,
 	company=None,
 	posting_datetime=None,
+	is_outward=None,
 ):
 	"""Direct-to-SLL replacement for creating/updating a draft Serial and Batch Bundle: persists
 	the given (serial_no/batch_no/qty) composition as draft (docstatus=0) Stock Location Ledger
 	rows, keyed by the voucher tuple, with no bundle document involved at any point. Rate fields
 	are left at whatever the caller supplies (usually 0/unset) - the existing valuation pass at
 	SLE submission time corrects them regardless of how the row was seeded, exactly as it already
-	does for bundle-sourced entries."""
+	does for bundle-sourced entries. Pass is_outward when this voucher_detail_no can carry two
+	coexisting legs (Stock Reconciliation's current vs new state) so refreshing one leaves the
+	other alone."""
 	if not voucher_no or not voucher_detail_no:
 		return
 
-	delete_draft_ledgers(voucher_type, voucher_no, voucher_detail_no, warehouse)
+	delete_draft_ledgers(voucher_type, voucher_no, voucher_detail_no, warehouse, is_outward=is_outward)
 	if not entries:
 		return
 
@@ -273,8 +280,10 @@ def normalize_draft_entry(entry):
 	)
 
 
-def has_bundled_entries(voucher_type, voucher_no, voucher_detail_no, warehouse):
-	return bool(get_voucher_entries(voucher_type, voucher_no, voucher_detail_no, warehouse))
+def has_bundled_entries(voucher_type, voucher_no, voucher_detail_no, warehouse, is_outward=None):
+	return bool(
+		get_voucher_entries(voucher_type, voucher_no, voucher_detail_no, warehouse, is_outward=is_outward)
+	)
 
 
 def duplicate_location_entries_for_transfer(sle):
@@ -682,6 +691,86 @@ def get_voucher_entries(
 		query = query.select(table[field])
 
 	return query.run(as_dict=True)
+
+
+def get_ledgers_from_stock_location_ledger(**kwargs) -> list:
+	"""SLL-native sibling of get_ledgers_from_serial_batch_bundle: same kwarg-filtering
+	convention (any Stock Location Ledger column, plus posting_datetime as a >= bound),
+	sourced from the flat ledger directly instead of a Serial and Batch Bundle join."""
+	table = frappe.qb.DocType("Stock Location Ledger")
+
+	query = (
+		frappe.qb.from_(table)
+		.select(
+			table.serial_no,
+			table.warehouse,
+			table.item_code,
+			table.batch_no,
+			table.qty,
+			table.incoming_rate,
+			table.voucher_detail_no,
+			table.voucher_no,
+			table.posting_datetime,
+			table.is_outward,
+		)
+		.where((table.docstatus == 1) & (table.is_cancelled == 0))
+		.orderby(table.posting_datetime)
+	)
+
+	valid_columns = (
+		"name",
+		"item_code",
+		"warehouse",
+		"voucher_no",
+		"company",
+		"voucher_detail_no",
+		"voucher_type",
+		"is_outward",
+	)
+	for key, val in kwargs.items():
+		if val is None or key == "get_subcontracted_item":
+			continue
+		if not val and isinstance(val, list):
+			return []
+		if key == "posting_datetime":
+			query = query.where(table.posting_datetime >= val)
+		elif key in valid_columns:
+			query = query.where(table[key].isin(val) if isinstance(val, list) else table[key] == val)
+
+	return query.run(as_dict=True)
+
+
+def get_voucher_wise_serial_batch_from_sll(**kwargs) -> dict:
+	"""SLL-native sibling of get_voucher_wise_serial_batch_from_bundle: groups ledger rows by
+	(item_code, warehouse, voucher_no) - or additionally by a subcontracted item code, when
+	get_subcontracted_item=(doctype, field_name) is passed - into {serial_nos, batch_nos, item_row}."""
+	data = get_ledgers_from_stock_location_ledger(**kwargs)
+	if not data:
+		return {}
+
+	group_by_voucher = {}
+	for row in data:
+		key = (row.item_code, row.warehouse, row.voucher_no)
+		if kwargs.get("get_subcontracted_item"):
+			doctype, field_name = kwargs.get("get_subcontracted_item")
+			subcontracted_item_code = frappe.get_cached_value(doctype, row.voucher_detail_no, field_name)
+			key = (row.item_code, subcontracted_item_code, row.warehouse, row.voucher_no)
+
+		if key not in group_by_voucher:
+			group_by_voucher.setdefault(
+				key,
+				frappe._dict({"serial_nos": [], "batch_nos": defaultdict(float), "item_row": row}),
+			)
+
+		child_row = group_by_voucher[key]
+		if row.serial_no:
+			child_row["serial_nos"].append(row.serial_no)
+			child_row["item_row"].qty = len(child_row["serial_nos"]) * (-1 if row.is_outward else 1)
+
+		if row.batch_no:
+			child_row["batch_nos"][row.batch_no] += row.qty
+
+	return group_by_voucher
 
 
 def get_voucher_serial_batch_qty(voucher_type, voucher_no, voucher_detail_no=None, warehouse=None):

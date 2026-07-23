@@ -632,13 +632,19 @@ def make_return_doc(doctype: str, source_name: str, target_doc=None, return_agai
 			if default_warehouse_for_sales_return:
 				target_doc.warehouse = default_warehouse_for_sales_return
 
-		if not source_doc.use_serial_batch_fields and source_doc.serial_and_batch_bundle:
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import has_bundled_entries
+
+		has_entries = has_bundled_entries(
+			source_parent.doctype, source_parent.name, source_doc.name, source_doc.warehouse
+		)
+
+		if not source_doc.use_serial_batch_fields and has_entries:
 			target_doc.serial_no = None
 			target_doc.batch_no = None
 
 		if (
 			(source_doc.serial_no or source_doc.batch_no)
-			and not source_doc.serial_and_batch_bundle
+			and not has_entries
 			and not source_doc.use_serial_batch_fields
 		):
 			target_doc.set("use_serial_batch_fields", 1)
@@ -646,7 +652,7 @@ def make_return_doc(doctype: str, source_name: str, target_doc=None, return_agai
 		if (
 			not source_doc.serial_no
 			and not source_doc.batch_no
-			and source_doc.serial_and_batch_bundle
+			and has_entries
 			and source_doc.use_serial_batch_fields
 		):
 			target_doc.set("use_serial_batch_fields", 0)
@@ -802,7 +808,6 @@ def get_rate_for_return(
 					"posting_date": sle.get("posting_date"),
 					"posting_time": sle.get("posting_time"),
 					"qty": sle.actual_qty,
-					"serial_and_batch_bundle": sle.get("serial_and_batch_bundle"),
 					"company": sle.company,
 					"voucher_type": sle.voucher_type,
 					"voucher_no": sle.voucher_no,
@@ -887,24 +892,17 @@ def get_returned_serial_nos(child_doc, parent_doc, serial_no_field=None, ignore_
 		get_serial_nos as get_serial_nos_from_serial_no,
 	)
 
-	if not serial_no_field:
-		serial_no_field = "serial_and_batch_bundle"
-
-	old_field = "serial_no"
-	if serial_no_field == "rejected_serial_and_batch_bundle":
-		old_field = "rejected_serial_no"
+	is_rejected = serial_no_field == "rejected_serial_and_batch_bundle"
+	old_field = "rejected_serial_no" if is_rejected else "serial_no"
 
 	return_ref_field = frappe.scrub(child_doc.doctype)
 	if child_doc.doctype == "Delivery Note Item":
 		return_ref_field = "dn_detail"
 
-	is_rejected = serial_no_field == "rejected_serial_and_batch_bundle"
-
 	serial_nos = []
 
 	fields = [
 		f"`{'tab' + child_doc.doctype}`.`name` as detail_no",
-		f"`{'tab' + child_doc.doctype}`.`{serial_no_field}`",
 		f"`{'tab' + child_doc.doctype}`.`{old_field}`",
 	]
 	if is_rejected:
@@ -926,7 +924,7 @@ def get_returned_serial_nos(child_doc, parent_doc, serial_no_field=None, ignore_
 
 	detail_warehouse_map = {}
 	for row in frappe.get_all(parent_doc.doctype, fields=fields, filters=filters):
-		if row.get(old_field) and not row.get(serial_no_field):
+		if row.get(old_field):
 			serial_nos.extend(get_serial_nos_from_serial_no(row.get(old_field)))
 		else:
 			detail_warehouse_map[row.detail_no] = row.get("rejected_warehouse") if is_rejected else None
@@ -965,9 +963,6 @@ def get_returned_batches(child_doc, parent_doc, batch_no_field=None, ignore_vouc
 	batches = frappe._dict()
 
 	old_field = "batch_no"
-	if not batch_no_field:
-		batch_no_field = "serial_and_batch_bundle"
-
 	is_rejected = batch_no_field == "rejected_serial_and_batch_bundle"
 
 	return_ref_field = frappe.scrub(child_doc.doctype)
@@ -976,7 +971,6 @@ def get_returned_batches(child_doc, parent_doc, batch_no_field=None, ignore_vouc
 
 	fields = [
 		f"`{'tab' + child_doc.doctype}`.`name` as detail_no",
-		f"`{'tab' + child_doc.doctype}`.`{batch_no_field}`",
 		f"`{'tab' + child_doc.doctype}`.`batch_no`",
 		f"`{'tab' + child_doc.doctype}`.`stock_qty`",
 	]
@@ -999,7 +993,7 @@ def get_returned_batches(child_doc, parent_doc, batch_no_field=None, ignore_vouc
 
 	detail_warehouse_map = {}
 	for row in frappe.get_all(parent_doc.doctype, fields=fields, filters=filters):
-		if row.get(old_field) and not row.get(batch_no_field):
+		if row.get(old_field):
 			batches.setdefault(row.get(old_field), row.get("stock_qty"))
 		else:
 			detail_warehouse_map[row.detail_no] = row.get("rejected_warehouse") if is_rejected else None
@@ -1276,13 +1270,11 @@ def make_serial_batch_bundle_for_return(data, child_doc, parent_doc, warehouse_f
 			)
 		)
 
-	cls_obj = SerialBatchCreation(
+	return SerialBatchCreation(
 		{
 			"type_of_transaction": type_of_transaction,
 			"item_code": child_doc.item_code,
 			"warehouse": warehouse,
-			"serial_nos": data.get("serial_nos"),
-			"batches": data.get("batches"),
 			"serial_nos_valuation": data.get("serial_nos_valuation"),
 			"batches_valuation": data.get("batches_valuation"),
 			"posting_datetime": get_combine_datetime(parent_doc.posting_date, parent_doc.posting_time),
@@ -1291,11 +1283,8 @@ def make_serial_batch_bundle_for_return(data, child_doc, parent_doc, warehouse_f
 			"voucher_detail_no": child_doc.name,
 			"qty": child_doc.get(qty_field),
 			"company": parent_doc.company,
-			"do_not_submit": True,
 		}
-	).make_serial_and_batch_bundle()
-
-	return cls_obj.name
+	).make_location_ledger_entries(serial_nos=data.get("serial_nos"), batch_nos=data.get("batches"))
 
 
 def get_available_serial_nos(serial_nos, warehouse):

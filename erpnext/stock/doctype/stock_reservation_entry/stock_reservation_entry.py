@@ -1232,33 +1232,34 @@ class StockReservation:
 
 			sre.save()
 
-			if item.get("serial_and_batch_bundles"):
+			if item.get("voucher_detail_nos"):
 				sre.reservation_based_on = "Serial and Batch"
-				self.set_serial_batch(sre, item.serial_and_batch_bundles)
+				self.set_serial_batch(
+					sre, item.get("from_voucher_type"), item.get("from_voucher_no"), item.voucher_detail_nos
+				)
 
 			sre.submit()
 			is_sre_created = True
 
 		return is_sre_created
 
-	def set_serial_batch(self, sre, serial_batch_bundles):
-		bundle_details = frappe.get_all(
-			"Serial and Batch Entry",
-			fields=["serial_no", "batch_no", "qty"],
-			filters={"parent": ("in", serial_batch_bundles)},
-			order_by="creation",
-		)
+	def set_serial_batch(self, sre, voucher_type, voucher_no, voucher_detail_nos):
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import get_voucher_entries
 
-		for detail in bundle_details:
-			sre.append(
-				"sb_entries",
-				{
-					"serial_no": detail.serial_no,
-					"batch_no": detail.batch_no,
-					"qty": abs(detail.qty),
-					"warehouse": sre.warehouse,
-				},
+		for voucher_detail_no in voucher_detail_nos:
+			entries = get_voucher_entries(
+				voucher_type, voucher_no, voucher_detail_no, fields=["serial_no", "batch_no", "qty"]
 			)
+			for detail in entries:
+				sre.append(
+					"sb_entries",
+					{
+						"serial_no": detail.serial_no,
+						"batch_no": detail.batch_no,
+						"qty": abs(detail.qty),
+						"warehouse": sre.warehouse,
+					},
+				)
 
 	def throw_stock_not_exists_error(self, idx, item_code, warehouse):
 		frappe.msgprint(

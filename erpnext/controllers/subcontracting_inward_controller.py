@@ -1031,9 +1031,20 @@ class SubcontractingInwardController:
 				item.db_set("scio_detail", None)
 
 	def create_stock_reservation_entries_for_inward(self):
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import get_voucher_entries
+
 		if self.purpose == "Receive from Customer":
 			for item in self.items:
 				item.reload()
+				warehouse = item.t_warehouse or item.s_warehouse
+				entries = get_voucher_entries(
+					"Subcontracting Inward Order",
+					self.subcontracting_inward_order,
+					item.scio_detail,
+					warehouse,
+					fields=["serial_no", "batch_no", "qty"],
+				)
+
 				sre = frappe.new_doc("Stock Reservation Entry")
 				sre.company = self.company
 				sre.voucher_type = "Subcontracting Inward Order"
@@ -1042,22 +1053,20 @@ class SubcontractingInwardController:
 				sre.voucher_detail_no = item.scio_detail
 				sre.item_code = item.item_code
 				sre.stock_uom = item.stock_uom
-				sre.warehouse = item.t_warehouse or item.s_warehouse
+				sre.warehouse = warehouse
 				sre.has_serial_no = frappe.get_cached_value("Item", item.item_code, "has_serial_no")
 				sre.has_batch_no = frappe.get_cached_value("Item", item.item_code, "has_batch_no")
-				sre.reservation_based_on = "Qty" if not item.serial_and_batch_bundle else "Serial and Batch"
-				if item.serial_and_batch_bundle:
-					sabb = frappe.get_doc("Serial and Batch Bundle", item.serial_and_batch_bundle)
-					for entry in sabb.entries:
-						sre.append(
-							"sb_entries",
-							{
-								"serial_no": entry.serial_no,
-								"batch_no": entry.batch_no,
-								"qty": entry.qty,
-								"warehouse": entry.warehouse,
-							},
-						)
+				sre.reservation_based_on = "Qty" if not entries else "Serial and Batch"
+				for entry in entries:
+					sre.append(
+						"sb_entries",
+						{
+							"serial_no": entry.serial_no,
+							"batch_no": entry.batch_no,
+							"qty": entry.qty,
+							"warehouse": warehouse,
+						},
+					)
 				sre.submit()
 			frappe.msgprint(_("Stock Reservation Entries Created"), alert=True, indicator="green")
 
@@ -1098,8 +1107,14 @@ class SubcontractingInwardController:
 						elif batch_list and not serial_list:
 							sabe_qty = abs(
 								frappe.get_value(
-									"Serial and Batch Entry",
-									{"parent": item.serial_and_batch_bundle, "batch_no": row.batch_no},
+									"Stock Location Ledger",
+									{
+										"voucher_type": "Subcontracting Inward Order",
+										"voucher_detail_no": item.scio_detail,
+										"batch_no": row.batch_no,
+										"docstatus": 1,
+										"is_cancelled": 0,
+									},
 									"qty",
 								)
 							)

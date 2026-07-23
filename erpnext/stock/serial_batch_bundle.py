@@ -1255,7 +1255,7 @@ class SerialBatchCreation:
 
 		return doc
 
-	def make_location_ledger_entries(self):
+	def make_location_ledger_entries(self, serial_nos=None, batch_nos=None):
 		"""SLL-native sibling of make_serial_and_batch_bundle: builds the same in-memory Serial
 		and Batch Bundle document - reusing 100% of its existing validation (duplicate serial,
 		delivered-in-repack, warehouse-mismatch, insufficient-stock checks) - but never inserts,
@@ -1265,7 +1265,7 @@ class SerialBatchCreation:
 			upsert_draft_ledger_entries,
 		)
 
-		doc = self.build_ledger_bundle_doc()
+		doc = self.build_ledger_bundle_doc(serial_nos=serial_nos, batch_nos=batch_nos)
 		if not doc.get("entries"):
 			return []
 
@@ -1295,6 +1295,7 @@ class SerialBatchCreation:
 			item_code=self.item_code,
 			company=self.get("company"),
 			posting_datetime=self.get("posting_datetime"),
+			is_outward=self.get("ledger_is_outward"),
 		)
 		return entries
 

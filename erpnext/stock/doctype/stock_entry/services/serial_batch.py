@@ -26,56 +26,39 @@ class StockEntrySABB(BaseStockEntry):
 			if row.item_code not in serial_or_batch_items:
 				continue
 
-			bundle_doc = self._create_or_update_bundle_for_row(
+			entries = self._create_or_update_bundle_for_row(
 				row, serial_nos, batch_nos, already_picked_serial_nos
 			)
-			if not bundle_doc:
+			if not entries:
 				continue
 
-			for entry in bundle_doc.entries:
-				if entry.serial_no:
-					already_picked_serial_nos.append(entry.serial_no)
-
-			row.serial_and_batch_bundle = bundle_doc.name
+			for entry in entries:
+				if entry.get("serial_no"):
+					already_picked_serial_nos.append(entry["serial_no"])
 
 	def _create_or_update_bundle_for_row(self, row, serial_nos, batch_nos, already_picked_serial_nos):
-		if row.serial_and_batch_bundle and abs(row.transfer_qty) != abs(
-			frappe.get_cached_value("Serial and Batch Bundle", row.serial_and_batch_bundle, "total_qty")
-		):
-			return SerialBatchCreation(
-				{
-					"item_code": row.item_code,
-					"warehouse": row.s_warehouse,
-					"serial_and_batch_bundle": row.serial_and_batch_bundle,
-					"type_of_transaction": "Outward",
-					"ignore_serial_nos": already_picked_serial_nos,
-					"qty": row.transfer_qty * -1,
-				}
-			).update_serial_and_batch_entries(
-				serial_nos=serial_nos.get(row.name), batch_nos=batch_nos.get(row.name)
-			)
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import has_bundled_entries
 
-		if not row.serial_and_batch_bundle and frappe.get_single_value(
+		has_entries = has_bundled_entries(self.doc.doctype, self.doc.name, row.name, row.s_warehouse)
+		if not has_entries and not frappe.get_single_value(
 			"Stock Settings", "auto_create_serial_and_batch_bundle_for_outward"
 		):
-			return SerialBatchCreation(
-				{
-					"item_code": row.item_code,
-					"warehouse": row.s_warehouse,
-					"posting_datetime": get_combine_datetime(self.doc.posting_date, self.doc.posting_time),
-					"voucher_type": self.doc.doctype,
-					"voucher_detail_no": row.name,
-					"qty": row.transfer_qty * -1,
-					"ignore_serial_nos": already_picked_serial_nos,
-					"type_of_transaction": "Outward",
-					"company": self.doc.company,
-					"do_not_submit": True,
-				}
-			).make_serial_and_batch_bundle(
-				serial_nos=serial_nos.get(row.name), batch_nos=batch_nos.get(row.name)
-			)
+			return None
 
-		return None
+		return SerialBatchCreation(
+			{
+				"item_code": row.item_code,
+				"warehouse": row.s_warehouse,
+				"posting_datetime": get_combine_datetime(self.doc.posting_date, self.doc.posting_time),
+				"voucher_type": self.doc.doctype,
+				"voucher_no": self.doc.name,
+				"voucher_detail_no": row.name,
+				"qty": row.transfer_qty * -1,
+				"ignore_serial_nos": already_picked_serial_nos,
+				"type_of_transaction": "Outward",
+				"company": self.doc.company,
+			}
+		).make_location_ledger_entries(serial_nos=serial_nos.get(row.name), batch_nos=batch_nos.get(row.name))
 
 	def get_serial_nos_and_batches_from_sres(self, scio_detail, only_pending=True):
 		serial_nos, batch_nos = [], frappe._dict()
@@ -111,21 +94,20 @@ class StockEntrySABB(BaseStockEntry):
 				"Subcontracting Delivery",
 				"Subcontracting Return",
 			]:
-				if not row.serial_and_batch_bundle:
-					serial_nos_list, batch_nos_list = self.get_serial_nos_and_batches_from_sres(
-						row.scio_detail, only_pending=self.doc.purpose != "Subcontracting Return"
-					)
+				serial_nos_list, batch_nos_list = self.get_serial_nos_and_batches_from_sres(
+					row.scio_detail, only_pending=self.doc.purpose != "Subcontracting Return"
+				)
 
-					if len(batch_nos_list) > 1:
-						row.use_serial_batch_fields = 0
+				if len(batch_nos_list) > 1:
+					row.use_serial_batch_fields = 0
 
-					if row.use_serial_batch_fields:
-						if serial_nos_list and not row.serial_no:
-							row.serial_no = "\n".join(serial_nos_list)
-						if batch_nos_list and not row.batch_no:
-							row.batch_no = next(iter(batch_nos_list.keys()))
+				if row.use_serial_batch_fields:
+					if serial_nos_list and not row.serial_no:
+						row.serial_no = "\n".join(serial_nos_list)
+					if batch_nos_list and not row.batch_no:
+						row.batch_no = next(iter(batch_nos_list.keys()))
 
-					serial_nos[row.name], batch_nos[row.name] = serial_nos_list, batch_nos_list
+				serial_nos[row.name], batch_nos[row.name] = serial_nos_list, batch_nos_list
 
 		return serial_nos, batch_nos
 
@@ -182,7 +164,7 @@ class StockEntrySABB(BaseStockEntry):
 
 		new_items_to_add = []
 		for d in self.doc.items:
-			if d.serial_and_batch_bundle or d.serial_no or d.batch_no:
+			if d.serial_no or d.batch_no:
 				continue
 
 			key = (d.item_code, d.s_warehouse)
@@ -251,88 +233,6 @@ class StockEntrySABB(BaseStockEntry):
 			row.idx = idx
 
 		self.doc.set("items", sorted_items)
-
-
-def create_serial_and_batch_bundle(parent_doc, row, child, type_of_transaction=None):
-	item_details = frappe.get_cached_value(
-		"Item", child.item_code, ["has_serial_no", "has_batch_no"], as_dict=1
-	)
-	if not (item_details.has_serial_no or item_details.has_batch_no):
-		return
-	doc = _make_bundle_doc(parent_doc, child, type_of_transaction or "Inward")
-	_populate_bundle_entries(doc, row, child)
-	if not doc.entries:
-		return None
-	return doc.insert(ignore_permissions=True).name
-
-
-def _make_bundle_doc(parent_doc, child, type_of_transaction):
-	return frappe.get_doc(
-		{
-			"doctype": "Serial and Batch Bundle",
-			"voucher_type": "Stock Entry",
-			"item_code": child.item_code,
-			"warehouse": child.warehouse,
-			"type_of_transaction": type_of_transaction,
-			"posting_date": parent_doc.posting_date,
-			"posting_time": parent_doc.posting_time,
-		}
-	)
-
-
-def _populate_bundle_entries(doc, row, child):
-	precision = frappe.get_precision("Stock Entry Detail", "qty")
-	if row.serial_nos and row.batches_to_be_consume:
-		_append_serial_batch_entries(doc, row, child, precision)
-	elif row.serial_nos:
-		doc.has_serial_no = 1
-		for serial_no in row.serial_nos:
-			doc.append("entries", {"serial_no": serial_no, "warehouse": row.warehouse, "qty": -1})
-	elif row.batches_to_be_consume:
-		_append_batch_entries(doc, row)
-
-
-def _append_serial_batch_entries(doc, row, child, precision):
-	doc.has_serial_no = 1
-	doc.has_batch_no = 1
-	batchwise_serial_nos = get_batchwise_serial_nos(child.item_code, row)
-	for batch_no, qty in row.batches_to_be_consume.items():
-		while flt(qty, precision) > 0:
-			qty -= 1
-			doc.append(
-				"entries",
-				{
-					"batch_no": batch_no,
-					"serial_no": batchwise_serial_nos.get(batch_no).pop(0),
-					"warehouse": row.warehouse,
-					"qty": -1,
-				},
-			)
-
-
-def _append_batch_entries(doc, row):
-	precision = frappe.get_precision("Serial and Batch Entry", "qty")
-	doc.has_batch_no = 1
-	for batch_no, qty in row.batches_to_be_consume.items():
-		if flt(qty, precision) > 0:
-			doc.append(
-				"entries", {"batch_no": batch_no, "warehouse": row.warehouse, "qty": flt(qty, precision) * -1}
-			)
-
-
-def get_batchwise_serial_nos(item_code, row):
-	batchwise_serial_nos = {}
-
-	for batch_no in row.batches_to_be_consume:
-		serial_nos = frappe.get_all(
-			"Serial No",
-			filters={"item_code": item_code, "batch_no": batch_no, "name": ("in", row.serial_nos)},
-		)
-
-		if serial_nos:
-			batchwise_serial_nos[batch_no] = sorted([serial_no.name for serial_no in serial_nos])
-
-	return batchwise_serial_nos
 
 
 @frappe.whitelist()

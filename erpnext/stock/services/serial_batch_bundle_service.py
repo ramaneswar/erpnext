@@ -182,13 +182,6 @@ class SerialBatchBundleService:
 			if not item_code or not self.is_serial_batch_item(item_code):
 				continue
 
-			if (
-				not via_landed_cost_voucher
-				and row.serial_and_batch_bundle
-				and (row.serial_no or row.batch_no)
-			):
-				self.validate_serial_nos_and_batches_with_bundle(row)
-
 			if not row.serial_no and not row.batch_no and not row.get("rejected_serial_no"):
 				continue
 
@@ -197,9 +190,7 @@ class SerialBatchBundleService:
 			):
 				row.use_serial_batch_fields = 1
 
-			if row.use_serial_batch_fields and (
-				not row.serial_and_batch_bundle and not row.get("rejected_serial_and_batch_bundle")
-			):
+			if row.use_serial_batch_fields:
 				bundle_details = {
 					"item_code": row.get("rm_item_code") or row.item_code,
 					"posting_datetime": combine_datetime(self.doc.posting_date, self.doc.posting_time),
@@ -279,11 +270,10 @@ class SerialBatchBundleService:
 				data = filter_serial_batches(
 					self.doc, data, row, warehouse_field=warehouse_field, qty_field=qty_field
 				)
-				bundle = make_serial_batch_bundle_for_return(data, row, self.doc, warehouse_field, qty_field)
+				make_serial_batch_bundle_for_return(data, row, self.doc, warehouse_field, qty_field)
 				if row.get("return_qty_from_rejected_warehouse"):
 					row.db_set(
 						{
-							"serial_and_batch_bundle": bundle,
 							"batch_no": "",
 							"serial_no": "",
 						}
@@ -291,7 +281,6 @@ class SerialBatchBundleService:
 				else:
 					row.db_set(
 						{
-							"rejected_serial_and_batch_bundle": bundle,
 							"batch_no": "",
 							"rejected_serial_no": "",
 						}
@@ -318,19 +307,22 @@ class SerialBatchBundleService:
 
 			if data := available_dict.get(value):
 				data = filter_serial_batches(self.doc, data, row)
-				bundle = make_serial_batch_bundle_for_return(data, row, self.doc)
+				entries = make_serial_batch_bundle_for_return(data, row, self.doc)
 				row.db_set(
 					{
-						"serial_and_batch_bundle": bundle,
 						"batch_no": "",
 						"serial_no": "",
 					}
 				)
 
-				if self.doc.doctype in ["Sales Invoice", "Delivery Note"]:
-					row.db_set(
-						"incoming_rate", frappe.db.get_value("Serial and Batch Bundle", bundle, "avg_rate")
+				if self.doc.doctype in ["Sales Invoice", "Delivery Note"] and entries:
+					total_qty = sum(abs(flt(e.get("qty"))) for e in entries)
+					avg_rate = (
+						sum(abs(flt(e.get("qty"))) * flt(e.get("incoming_rate")) for e in entries) / total_qty
+						if total_qty
+						else 0
 					)
+					row.db_set("incoming_rate", avg_rate)
 
 	def get_value_for_packed_item(self, row):
 		parent_items = self.doc.get("items", {"name": row.parent_detail_docname})
@@ -460,47 +452,6 @@ class SerialBatchBundleService:
 		# keyed by (voucher_type, voucher_no, voucher_detail_no, warehouse) - no Serial and
 		# Batch Bundle document is created, so no bundle-name field to set on the row.
 		SerialBatchCreation(bundle_details).make_location_ledger_entries()
-
-	def validate_serial_nos_and_batches_with_bundle(self, row):
-		from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
-
-		throw_error = False
-		if row.serial_no:
-			serial_nos = frappe.get_all(
-				"Serial and Batch Entry",
-				fields=["serial_no"],
-				filters={"parent": row.serial_and_batch_bundle},
-			)
-			serial_nos = sorted([cstr(d.serial_no) for d in serial_nos])
-			parsed_serial_nos = get_serial_nos(row.serial_no)
-
-			if len(serial_nos) != len(parsed_serial_nos):
-				throw_error = True
-			elif serial_nos != parsed_serial_nos:
-				for serial_no in serial_nos:
-					if serial_no not in parsed_serial_nos:
-						throw_error = True
-						break
-
-		elif row.batch_no:
-			batches = sorted(
-				frappe.get_all(
-					"Serial and Batch Entry",
-					filters={"parent": row.serial_and_batch_bundle},
-					pluck="batch_no",
-					distinct=True,
-				)
-			)
-
-			if batches != [row.batch_no]:
-				throw_error = True
-
-		if throw_error:
-			frappe.throw(
-				_(
-					"At row {0}: Serial and Batch Bundle {1} has already been created. Please remove the values from the serial no or batch no fields."
-				).format(row.idx, row.serial_and_batch_bundle)
-			)
 
 	def set_use_serial_batch_fields(self):
 		if frappe.get_single_value("Stock Settings", "use_serial_batch_fields"):

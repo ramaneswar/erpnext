@@ -8,6 +8,8 @@ import frappe
 from frappe.utils import cint, flt, today
 
 import erpnext
+from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
+from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import upsert_draft_ledger_entries
 from erpnext.stock.utils import get_combine_datetime
 
 if TYPE_CHECKING:
@@ -53,7 +55,6 @@ def make_stock_entry(**args):
 	:do_not_save: Optional flag
 	:do_not_submit: Optional flag
 	"""
-	from erpnext.stock.serial_batch_bundle import SerialBatchCreation
 
 	def process_serial_numbers(serial_nos_list):
 		serial_nos_list = [
@@ -136,7 +137,9 @@ def make_stock_entry(**args):
 	# We can find out the serial number using the batch source document
 	serial_number = args.serial_no
 
-	bundle_id = None
+	# Composition can't be persisted as Stock Location Ledger rows yet - no real voucher_no
+	# to key them by until the Stock Entry itself is inserted below.
+	pending_serial_batch = None
 	if not args.use_serial_batch_fields and (args.serial_no or args.batch_no or args.batches):
 		batches = frappe._dict({})
 		if args.batch_no:
@@ -144,30 +147,10 @@ def make_stock_entry(**args):
 		elif args.batches:
 			batches = args.batches
 
-		posting_datetime = None
-		if s.posting_date and s.posting_time:
-			posting_datetime = get_combine_datetime(s.posting_date, s.posting_time)
-
-		bundle_id = (
-			SerialBatchCreation(
-				{
-					"item_code": args.item,
-					"warehouse": args.source or args.target,
-					"voucher_type": "Stock Entry",
-					"total_qty": args.qty * (-1 if args.source else 1),
-					"batches": batches,
-					"serial_nos": args.serial_no,
-					"type_of_transaction": "Outward" if args.source else "Inward",
-					"company": s.company,
-					"posting_datetime": posting_datetime,
-					"rate": args.rate or args.basic_rate,
-					"do_not_submit": True,
-				}
-			)
-			.make_serial_and_batch_bundle()
-			.name
-		)
-
+		pending_serial_batch = {
+			"serial_nos": get_serial_nos(args.serial_no) if args.serial_no else [],
+			"batches": batches,
+		}
 		args["serial_no"] = ""
 		args["batch_no"] = ""
 
@@ -181,7 +164,6 @@ def make_stock_entry(**args):
 			"s_warehouse": args.source,
 			"t_warehouse": args.target,
 			"qty": args.qty,
-			"serial_and_batch_bundle": bundle_id,
 			"basic_rate": args.rate or args.basic_rate,
 			"conversion_factor": args.conversion_factor or 1.0,
 			"transfer_qty": flt(args.qty) * (flt(args.conversion_factor) or 1.0),
@@ -198,6 +180,28 @@ def make_stock_entry(**args):
 
 	if not args.do_not_save:
 		s.insert()
+
+		if pending_serial_batch:
+			row = s.items[-1]
+			is_outward = -1 if args.source else 1
+			entries = [{"serial_no": sn, "qty": is_outward} for sn in pending_serial_batch["serial_nos"]] or [
+				{"batch_no": batch_no, "qty": flt(qty) * is_outward}
+				for batch_no, qty in pending_serial_batch["batches"].items()
+			]
+			if entries:
+				upsert_draft_ledger_entries(
+					entries,
+					voucher_type="Stock Entry",
+					voucher_no=s.name,
+					voucher_detail_no=row.name,
+					warehouse=args.source or args.target,
+					item_code=args.item,
+					company=s.company,
+					posting_datetime=get_combine_datetime(s.posting_date, s.posting_time)
+					if s.posting_date and s.posting_time
+					else None,
+				)
+
 		if not args.do_not_submit:
 			s.submit()
 
