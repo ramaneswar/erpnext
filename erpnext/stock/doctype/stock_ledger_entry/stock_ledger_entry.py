@@ -235,13 +235,17 @@ class StockLedgerEntry(Document):
 
 		if item_detail.has_serial_no or item_detail.has_batch_no:
 			if (
-				not self.serial_and_batch_bundle
+				not self.get("serial_and_batch_bundle")
 				and not self.is_standard_cost_revaluation()
 				and not self.has_sll_native_entries()
 			):
 				self.throw_error_message(f"Serial No / Batch No are mandatory for Item {self.item_code}")
 
-		if self.serial_and_batch_bundle and not item_detail.has_serial_no and not item_detail.has_batch_no:
+		if (
+			self.get("serial_and_batch_bundle")
+			and not item_detail.has_serial_no
+			and not item_detail.has_batch_no
+		):
 			self.throw_error_message(f"Serial No and Batch No are not allowed for Item {self.item_code}")
 
 	def is_standard_cost_revaluation(self):

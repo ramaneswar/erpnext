@@ -378,23 +378,23 @@ class SerialBatchBundle:
 			{"is_cancelled": 1},
 		)
 
-		if self.sle.serial_and_batch_bundle:
+		if self.sle.get("serial_and_batch_bundle"):
 			frappe.get_cached_doc(
-				"Serial and Batch Bundle", self.sle.serial_and_batch_bundle
+				"Serial and Batch Bundle", self.sle.get("serial_and_batch_bundle")
 			).validate_serial_and_batch_inventory()
 
 	def post_process(self):
 		if (
-			not self.sle.serial_and_batch_bundle
+			not self.sle.get("serial_and_batch_bundle")
 			and not self.sle.serial_no
 			and not self.sle.batch_no
 			and not self.has_sll_native_entries()
 		):
 			return
 
-		if self.sle.serial_and_batch_bundle:
+		if self.sle.get("serial_and_batch_bundle"):
 			docstatus = frappe.get_cached_value(
-				"Serial and Batch Bundle", self.sle.serial_and_batch_bundle, "docstatus"
+				"Serial and Batch Bundle", self.sle.get("serial_and_batch_bundle"), "docstatus"
 			)
 
 			if docstatus == 0:
@@ -402,13 +402,14 @@ class SerialBatchBundle:
 
 			if (
 				frappe.db.count(
-					"Serial and Batch Entry", {"parent": self.sle.serial_and_batch_bundle, "docstatus": 0}
+					"Serial and Batch Entry",
+					{"parent": self.sle.get("serial_and_batch_bundle"), "docstatus": 0},
 				)
 				> 0
 			) and not self.sle.is_cancelled:
 				frappe.throw(
 					_("Serial and Batch Bundle {0} is not submitted").format(
-						bold(self.sle.serial_and_batch_bundle)
+						bold(self.sle.get("serial_and_batch_bundle"))
 					)
 				)
 		elif not self.sle.is_cancelled and self.has_sll_native_entries():
@@ -431,38 +432,38 @@ class SerialBatchBundle:
 		):
 			self.set_batch_no_in_serial_nos()
 
-		if self.sle.is_cancelled and self.sle.serial_and_batch_bundle:
+		if self.sle.is_cancelled and self.sle.get("serial_and_batch_bundle"):
 			self.cancel_serial_and_batch_bundle()
 
 	def cancel_serial_and_batch_bundle(self):
 		if self.is_pos_or_asset_repair_transaction():
 			return
 
-		doc = frappe.get_cached_doc("Serial and Batch Bundle", self.sle.serial_and_batch_bundle)
+		doc = frappe.get_cached_doc("Serial and Batch Bundle", self.sle.get("serial_and_batch_bundle"))
 		if doc.docstatus == 1:
 			doc.cancel()
 
 	def is_pos_or_asset_repair_transaction(self):
 		voucher_type = frappe.get_cached_value(
-			"Serial and Batch Bundle", self.sle.serial_and_batch_bundle, "voucher_type"
+			"Serial and Batch Bundle", self.sle.get("serial_and_batch_bundle"), "voucher_type"
 		)
 
 		if (
 			self.sle.voucher_type == "Sales Invoice"
-			and self.sle.serial_and_batch_bundle
+			and self.sle.get("serial_and_batch_bundle")
 			and voucher_type == "POS Invoice"
 		):
 			return True
 
 		if (
 			self.sle.voucher_type == "Stock Entry"
-			and self.sle.serial_and_batch_bundle
+			and self.sle.get("serial_and_batch_bundle")
 			and voucher_type == "Asset Repair"
 		):
 			return True
 
 	def submit_serial_and_batch_bundle(self):
-		doc = frappe.get_doc("Serial and Batch Bundle", self.sle.serial_and_batch_bundle)
+		doc = frappe.get_doc("Serial and Batch Bundle", self.sle.get("serial_and_batch_bundle"))
 		if self.sle.voucher_detail_no and doc.voucher_detail_no != self.sle.voucher_detail_no:
 			doc.voucher_detail_no = self.sle.voucher_detail_no
 
@@ -474,13 +475,13 @@ class SerialBatchBundle:
 	def set_warehouse_and_status_in_serial_nos(self):
 		from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos as get_parsed_serial_nos
 
-		if self.sle.auto_created_serial_and_batch_bundle and self.sle.actual_qty > 0:
+		if self.sle.get("auto_created_serial_and_batch_bundle") and self.sle.actual_qty > 0:
 			return
 
-		serial_nos = get_serial_nos(self.sle.serial_and_batch_bundle)
-		if not self.sle.serial_and_batch_bundle and self.sle.serial_no:
+		serial_nos = get_serial_nos(self.sle.get("serial_and_batch_bundle"))
+		if not self.sle.get("serial_and_batch_bundle") and self.sle.serial_no:
 			serial_nos = get_parsed_serial_nos(self.sle.serial_no)
-		if not serial_nos and not self.sle.serial_and_batch_bundle:
+		if not serial_nos and not self.sle.get("serial_and_batch_bundle"):
 			serial_nos = self.get_sll_native_serial_nos()
 
 		if not serial_nos:
@@ -576,11 +577,11 @@ class SerialBatchBundle:
 				self.update_serial_no_status_warehouse(sle[0], serial_no)
 
 	def set_batch_no_in_serial_nos(self):
-		if self.sle.serial_and_batch_bundle:
+		if self.sle.get("serial_and_batch_bundle"):
 			entries = frappe.get_all(
 				"Serial and Batch Entry",
 				fields=["serial_no", "batch_no"],
-				filters={"parent": self.sle.serial_and_batch_bundle},
+				filters={"parent": self.sle.get("serial_and_batch_bundle")},
 			)
 		else:
 			from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
@@ -796,7 +797,7 @@ class SerialNoValuation:
 		if self.sle.get("serial_nos"):
 			return self.sle.serial_nos
 
-		return get_serial_nos(self.sle.serial_and_batch_bundle)
+		return get_serial_nos(self.sle.get("serial_and_batch_bundle"))
 
 	def calculate_valuation_rate(self):
 		if not hasattr(self, "wh_data"):
@@ -972,7 +973,7 @@ class BatchNoValuation:
 		if self.sle.get("batch_nos"):
 			return self.sle.batch_nos
 
-		return get_batch_nos(self.sle.serial_and_batch_bundle)
+		return get_batch_nos(self.sle.get("serial_and_batch_bundle"))
 
 	def calculate_avg_rate_for_non_batchwise_valuation(self):
 		if not self.non_batchwise_valuation_batches:
