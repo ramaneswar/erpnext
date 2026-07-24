@@ -42,7 +42,7 @@ def get_bundles(data):
 			"incoming_rate",
 			"qty",
 		],
-		filters={"voucher_no": ("in", voucher_nos), "serial_no": ("is", "set"), "is_cancelled": 0},
+		filters={"voucher_no": ("in", voucher_nos), "serial_no": ("is", "set"), "docstatus": ("!=", 2)},
 	)
 
 	for entry in serial_nos_data:

@@ -48,7 +48,6 @@ def set_item_names(data):
 def get_filter_conditions(filters):
 	filter_conditions = [
 		["Stock Location Ledger", "docstatus", "=", 1],
-		["Stock Location Ledger", "is_cancelled", "=", 0],
 	]
 
 	for field in ["voucher_type", "voucher_no", "item_code", "warehouse", "company", "serial_no", "batch_no"]:
@@ -207,7 +206,6 @@ def get_serial_nos(doctype: Any, txt: str, searchfield: Any, start: int, page_le
 	if filters.get("voucher_no"):
 		query_filters["voucher_no"] = ("in", filters.get("voucher_no"))
 		query_filters["docstatus"] = 1
-		query_filters["is_cancelled"] = 0
 		if not txt:
 			query_filters["serial_no"] = ("is", "set")
 
@@ -231,7 +229,6 @@ def get_batch_nos(doctype: Any, txt: str, searchfield: Any, start: int, page_len
 	if filters.get("voucher_no"):
 		query_filters["voucher_no"] = ("in", filters.get("voucher_no"))
 		query_filters["docstatus"] = 1
-		query_filters["is_cancelled"] = 0
 		if not txt:
 			query_filters["batch_no"] = ("is", "set")
 

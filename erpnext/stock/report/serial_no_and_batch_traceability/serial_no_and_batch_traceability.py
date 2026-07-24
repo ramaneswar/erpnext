@@ -157,7 +157,6 @@ class ReportData:
 			.where(
 				(sll.voucher_type == row.reference_doctype)
 				& (sll.voucher_no == row.reference_name)
-				& (sll.is_cancelled == 0)
 				& (sll.docstatus == 1)
 			)
 		)
@@ -286,7 +285,6 @@ class ReportData:
 			.on(
 				(sll.voucher_no == stock_entry.name)
 				& (sll.voucher_detail_no == stock_entry_detail.name)
-				& (sll.is_cancelled == 0)
 				& (sll.docstatus == 1)
 			)
 			.select(
@@ -356,11 +354,7 @@ class ReportData:
 				sll.posting_datetime,
 				sll.warehouse,
 			)
-			.where(
-				(sll.is_cancelled == 0)
-				& (sll.docstatus == 1)
-				& (sll.type_of_transaction == type_of_transaction)
-			)
+			.where((sll.docstatus == 1) & (sll.type_of_transaction == type_of_transaction))
 			.orderby(sll.posting_datetime)
 		)
 
@@ -421,7 +415,6 @@ class ReportData:
 			{
 				"voucher_no": fg_item.reference_name,
 				"voucher_detail_no": fg_item.name,
-				"is_cancelled": 0,
 				"docstatus": 1,
 			},
 			["batch_no", "serial_no"],

@@ -649,10 +649,7 @@ def _enrich_with_bundle_data(data, stock_entry_doc):
 		frappe.qb.from_(sll)
 		.select(sll.item_code, sll.warehouse, sll.voucher_no, sll.serial_no, sll.batch_no, sll.qty)
 		.where(
-			(sll.voucher_type == "Stock Entry")
-			& (sll.voucher_no.isin(voucher_nos))
-			& (sll.docstatus == 1)
-			& (sll.is_cancelled == 0)
+			(sll.voucher_type == "Stock Entry") & (sll.voucher_no.isin(voucher_nos)) & (sll.docstatus == 1)
 		)
 	).run(as_dict=True)
 

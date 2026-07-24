@@ -1113,7 +1113,6 @@ class SubcontractingInwardController:
 										"voucher_detail_no": item.scio_detail,
 										"batch_no": row.batch_no,
 										"docstatus": 1,
-										"is_cancelled": 0,
 									},
 									"qty",
 								)

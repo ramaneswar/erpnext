@@ -51,11 +51,7 @@ class TestStockLocationLedger(ERPNextTestSuite):
 
 		cancel_stock_location_ledgers("Stock Entry", voucher_no)
 		for row in rows:
-			values = frappe.db.get_value(
-				"Stock Location Ledger", row.name, ["docstatus", "is_cancelled"], as_dict=True
-			)
-			self.assertEqual(values.docstatus, 2)
-			self.assertEqual(values.is_cancelled, 1)
+			self.assertEqual(frappe.db.get_value("Stock Location Ledger", row.name, "docstatus"), 2)
 
 	def test_transition_scoped_to_voucher(self):
 		voucher_a = frappe.generate_hash(length=10)
@@ -261,7 +257,7 @@ class TestStockLocationLedger(ERPNextTestSuite):
 
 		rows = frappe.get_all(
 			"Stock Location Ledger",
-			filters={"voucher_no": se.name, "is_cancelled": 0},
+			filters={"voucher_no": se.name, "docstatus": 1},
 			fields=["batch_no", "qty", "qty_after_transaction", "docstatus", "warehouse"],
 		)
 		self.assertTrue(rows)
@@ -270,9 +266,7 @@ class TestStockLocationLedger(ERPNextTestSuite):
 		self.assertEqual(rows[0].qty_after_transaction, 8)
 
 		se.cancel()
-		cancelled = frappe.db.count(
-			"Stock Location Ledger", {"voucher_no": se.name, "is_cancelled": 1, "docstatus": 2}
-		)
+		cancelled = frappe.db.count("Stock Location Ledger", {"voucher_no": se.name, "docstatus": 2})
 		self.assertTrue(cancelled)
 
 	def test_voucher_reader_matches_bundle_reader_for_batches(self):

@@ -183,6 +183,7 @@ class SerialBatchBundleService:
 				continue
 
 			if not row.serial_no and not row.batch_no and not row.get("rejected_serial_no"):
+				self.apply_reserved_serial_batch(row, table_name)
 				continue
 
 			if not row.use_serial_batch_fields and (
@@ -219,6 +220,46 @@ class SerialBatchBundleService:
 				if row.get("rejected_qty"):
 					self.update_bundle_details(bundle_details, table_name, row, is_rejected=True)
 					self.create_serial_batch_bundle(bundle_details, row)
+
+	def apply_reserved_serial_batch(self, row, table_name) -> bool:
+		"""Fallback for a Delivery Note / Sales Invoice row fulfilling a Stock Reservation Entry
+		that spans more than one batch - a single `batch_no` field can't preview that, so the
+		mapper leaves the row with no serial_no/batch_no set. Resolve the exact composition from
+		the SRE here (via the row's persisted `so_detail` link) and write the Stock Location
+		Ledger entries for it directly. No-op for anything else - most rows are handled by the
+		normal serial_no/batch_no path above."""
+		if self.doc.doctype not in ("Delivery Note", "Sales Invoice"):
+			return False
+
+		from erpnext.stock.doctype.stock_reservation_entry.stock_reservation_entry import (
+			get_reserved_serial_batch_for_delivery,
+		)
+
+		so_field = "sales_order" if self.doc.doctype == "Sales Invoice" else "against_sales_order"
+		composition = get_reserved_serial_batch_for_delivery(so_field, table_name, self.doc, row)
+		if not composition:
+			return False
+
+		from erpnext.stock.serial_batch_bundle import SerialBatchCreation
+
+		serial_nos, batch_nos = composition
+		SerialBatchCreation(
+			{
+				"item_code": row.item_code,
+				"warehouse": row.warehouse,
+				"posting_datetime": combine_datetime(self.doc.posting_date, self.doc.posting_time),
+				"voucher_type": self.doc.doctype,
+				"voucher_no": self.doc.name,
+				"voucher_detail_no": row.name,
+				"company": self.doc.company,
+				"type_of_transaction": "Outward",
+				"ledger_is_outward": 1,
+				"use_serial_batch_fields": 1,
+				"do_not_submit": True,
+			}
+		).make_location_ledger_entries(serial_nos=serial_nos, batch_nos=batch_nos)
+		row.use_serial_batch_fields = 1
+		return True
 
 	def get_parent_details_for_packed_items(self):
 		parent_details = frappe._dict()

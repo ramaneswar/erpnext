@@ -416,10 +416,14 @@ class AccountsController(TransactionBase):
 
 	def on_trash(self):
 		from erpnext.accounts.utils import delete_exchange_gain_loss_journal
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			delete_non_submitted_ledgers_for_voucher,
+		)
 
 		self._remove_references_in_repost_doctypes()
 		self._remove_references_in_unreconcile()
 		self.remove_serial_and_batch_bundle()
+		delete_non_submitted_ledgers_for_voucher(self.doctype, self.name)
 
 		# delete sl and gl entries on deletion of transaction
 		if frappe.get_single_value("Accounts Settings", "delete_linked_ledger_entries"):

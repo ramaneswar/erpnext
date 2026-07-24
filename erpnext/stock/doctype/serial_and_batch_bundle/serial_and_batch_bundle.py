@@ -882,7 +882,6 @@ class SerialandBatchBundle(Document):
 			.where(
 				(table.item_code == self.item_code)
 				& (table.docstatus == 1)
-				& (table.is_cancelled == 0)
 				& (table.type_of_transaction.isin(["Inward", "Outward"]))
 				& (table.posting_datetime > self.posting_datetime)
 			)
@@ -921,10 +920,10 @@ class SerialandBatchBundle(Document):
 			else:
 				title = "Batches Exists In Future Transaction(s)"
 
-			msg = """Since the stock reconciliation exists
+			msg = """Since the stock transactions exists
 				for future dates, cancel it first. For Serial/Batch,
 				if you want to make a backdated transaction,
-				avoid using stock reconciliation.
+				avoid using stock transactions.
 				For more details about the transaction,
 				please refer to the list below.
 			"""
@@ -2976,7 +2975,6 @@ def get_available_batches(kwargs):
 			Max(batch_table.expiry_date).as_("expiry_date"),
 		)
 		.where(batch_table.disabled == 0)
-		.where(sll.is_cancelled == 0)
 		.where(sll.docstatus == 1)
 		.groupby(sll.batch_no, sll.warehouse)
 	)
@@ -3401,11 +3399,6 @@ def make_batch_no(batch_no, item_code):
 	batch_doc.batch_id = batch_no
 	batch_doc.item = item_code
 	batch_doc.save(ignore_permissions=True)
-
-
-@frappe.whitelist()
-def is_duplicate_serial_no(bundle_id: str, serial_no: str):
-	return frappe.db.exists("Serial and Batch Entry", {"parent": bundle_id, "serial_no": serial_no})
 
 
 def parse_serial_nos(serial_no):

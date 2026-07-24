@@ -1106,7 +1106,6 @@ def _get_operation_entries(work_order, item_code, warehouse, produced):
 			& (sll.voucher_type == "Stock Entry")
 			& (sll.warehouse == warehouse_field)
 			& (sll.docstatus == 1)
-			& (sll.is_cancelled == 0)
 		)
 	)
 	if produced:

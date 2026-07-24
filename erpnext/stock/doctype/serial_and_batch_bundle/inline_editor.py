@@ -66,7 +66,6 @@ def get_ledger_entries(
 			& (table.voucher_no == voucher_no)
 			& (table.voucher_detail_no == voucher_detail_no)
 			& (table.warehouse == warehouse)
-			& (table.is_cancelled == 0)
 			& (table.docstatus < 2)
 		)
 		.orderby(table.idx)
@@ -98,7 +97,6 @@ def get_ledger_summary(voucher_type, voucher_no, voucher_detail_no, warehouse):
 			& (table.voucher_no == voucher_no)
 			& (table.voucher_detail_no == voucher_detail_no)
 			& (table.warehouse == warehouse)
-			& (table.is_cancelled == 0)
 			& (table.docstatus < 2)
 		)
 	).run(as_dict=True)[0]

@@ -133,7 +133,7 @@ def get_batchwise_data_from_serial_batch_bundle(batchwise_data, filters):
 			& (table.voucher_no == ch_table.voucher_no)
 			& (table.voucher_detail_no == ch_table.voucher_detail_no)
 			& (table.warehouse == ch_table.warehouse)
-			& (ch_table.is_cancelled == 0)
+			& (ch_table.docstatus != 2)
 		)
 		.inner_join(batch)
 		.on(ch_table.batch_no == batch.name)

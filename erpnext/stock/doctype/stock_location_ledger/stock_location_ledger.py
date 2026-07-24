@@ -36,7 +36,6 @@ SLL_INSERT_FIELDS = (
 	"voucher_detail_no",
 	"posting_datetime",
 	"type_of_transaction",
-	"is_cancelled",
 )
 
 
@@ -211,11 +210,22 @@ def make_draft_ledgers_from_bundle(bundle):
 			"voucher_no": bundle.voucher_no,
 			"voucher_detail_no": bundle.voucher_detail_no,
 			"posting_datetime": bundle.posting_datetime,
-			"is_cancelled": 0,
 		}
 	)
 	values = [build_location_values(sle, entry, docstatus=0) for entry in entries]
 	frappe.db.bulk_insert("Stock Location Ledger", list(SLL_INSERT_FIELDS), values, ignore_duplicates=True)
+
+
+def delete_non_submitted_ledgers_for_voucher(voucher_type, voucher_no):
+	"""Frappe blocks deleting a voucher that a non-cancelled Stock Location Ledger row still
+	points to (voucher_no is a Dynamic Link). A submitted (docstatus=1) row is a real stock
+	movement and should keep blocking deletion, but a draft row left behind by a promotion
+	that never completed carries no stock effect and would otherwise wedge the voucher
+	permanently. Called from on_trash, before that link check runs."""
+	frappe.db.delete(
+		"Stock Location Ledger",
+		{"voucher_type": voucher_type, "voucher_no": voucher_no, "docstatus": ("in", [0, 2])},
+	)
 
 
 def delete_draft_ledgers(voucher_type, voucher_no, voucher_detail_no, warehouse, is_outward=None):
@@ -703,10 +713,7 @@ def get_voucher_entries(
 	query = (
 		frappe.qb.from_(table)
 		.where(
-			(table.voucher_type == voucher_type)
-			& (table.voucher_no == voucher_no)
-			& (table.is_cancelled == 0)
-			& (table.docstatus < 2)
+			(table.voucher_type == voucher_type) & (table.voucher_no == voucher_no) & (table.docstatus < 2)
 		)
 		.orderby(table.idx, order=Order.asc)
 	)
@@ -749,7 +756,7 @@ def get_ledgers_from_stock_location_ledger(**kwargs) -> list:
 			table.posting_datetime,
 			table.is_outward,
 		)
-		.where((table.docstatus == 1) & (table.is_cancelled == 0))
+		.where(table.docstatus == 1)
 		.orderby(table.posting_datetime)
 	)
 
@@ -978,7 +985,6 @@ def build_location_values(sle, entry, docstatus=1):
 		sle.get("voucher_detail_no"),
 		posting_datetime,
 		entry.get("type_of_transaction"),
-		cint(sle.get("is_cancelled")),
 	)
 
 
@@ -1006,7 +1012,7 @@ def submit_stock_location_ledgers(
 
 
 def cancel_stock_location_ledgers(voucher_type, voucher_no, allow_negative_stock=False):
-	_set_docstatus(voucher_type, voucher_no, 1, 2, is_cancelled=1)
+	_set_docstatus(voucher_type, voucher_no, 1, 2)
 	keys = repost_qty_after_transaction_for_voucher(voucher_type, voucher_no, include_cancelled=True)
 	validate_no_negative_balance(keys, allow_negative_stock=allow_negative_stock)
 
@@ -1016,7 +1022,6 @@ def _set_docstatus(
 	voucher_no,
 	from_docstatus,
 	to_docstatus,
-	is_cancelled=0,
 	voucher_detail_no=None,
 	warehouse=None,
 	item_code=None,
@@ -1040,8 +1045,6 @@ def _set_docstatus(
 		query = query.where(table.warehouse == warehouse)
 	if item_code:
 		query = query.where(table.item_code == item_code)
-	if is_cancelled:
-		query = query.set(table.is_cancelled, 1)
 
 	query.run()
 
@@ -1058,7 +1061,7 @@ def repost_qty_after_transaction_for_voucher(
 	if item_code:
 		condition = condition & (table.item_code == item_code)
 	if not include_cancelled:
-		condition = condition & (table.is_cancelled == 0)
+		condition = condition & (table.docstatus != 2)
 
 	rows = frappe.qb.from_(table).select(*LOCATION_KEY_FIELDS).where(condition).run(as_dict=True)
 
@@ -1109,7 +1112,6 @@ def validate_no_negative_balance(keys, allow_negative_stock=False):
 			(table.item_code == item_code)
 			& (table.warehouse == warehouse)
 			& (table.docstatus == 1)
-			& (table.is_cancelled == 0)
 			& (table.qty_after_transaction < 0)
 		)
 		condition &= table.serial_no == serial_no if serial_no else table.serial_no.isnull()
@@ -1182,7 +1184,7 @@ def repost_location_balance(row):
 
 def get_location_entries(row):
 	table = frappe.qb.DocType("Stock Location Ledger")
-	condition = (table.item_code == row.get("item_code")) & (table.is_cancelled == 0) & (table.docstatus == 1)
+	condition = (table.item_code == row.get("item_code")) & (table.docstatus == 1)
 	for field in ("warehouse", "serial_no", "batch_no"):
 		value = row.get(field)
 		condition = condition & (table[field] == value if value else table[field].isnull())

@@ -944,7 +944,6 @@ def _get_returned_sll_rows(detail_warehouse_map, value_field):
 		filters={
 			"voucher_detail_no": ("in", list(detail_warehouse_map.keys())),
 			"docstatus": 1,
-			"is_cancelled": 0,
 			value_field: ("is", "set"),
 		},
 	)
@@ -1041,7 +1040,6 @@ def get_serial_batches_based_on_bundle(doctype, field, detail_warehouse_map):
 		filters={
 			"voucher_detail_no": ("in", list(detail_warehouse_map.keys())),
 			"docstatus": 1,
-			"is_cancelled": 0,
 		},
 		order_by="creation, idx",
 	)

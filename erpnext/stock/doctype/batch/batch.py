@@ -309,24 +309,6 @@ def split_batch(batch_no: str, item_code: str, warehouse: str, qty: float, new_b
 
 	company = frappe.db.get_value("Warehouse", warehouse, "company")
 
-	from_bundle_id = make_batch_bundle(
-		item_code=item_code,
-		warehouse=warehouse,
-		batches=frappe._dict({batch_no: qty}),
-		company=company,
-		type_of_transaction="Outward",
-		qty=qty,
-	)
-
-	to_bundle_id = make_batch_bundle(
-		item_code=item_code,
-		warehouse=warehouse,
-		batches=frappe._dict({batch.name: qty}),
-		company=company,
-		type_of_transaction="Inward",
-		qty=qty,
-	)
-
 	stock_entry = frappe.get_doc(
 		doctype="Stock Entry",
 		purpose="Repack",
@@ -336,9 +318,16 @@ def split_batch(batch_no: str, item_code: str, warehouse: str, qty: float, new_b
 				item_code=item_code,
 				qty=qty,
 				s_warehouse=warehouse,
-				serial_and_batch_bundle=from_bundle_id,
+				batch_no=batch_no,
+				use_serial_batch_fields=1,
 			),
-			dict(item_code=item_code, qty=qty, t_warehouse=warehouse, serial_and_batch_bundle=to_bundle_id),
+			dict(
+				item_code=item_code,
+				qty=qty,
+				t_warehouse=warehouse,
+				batch_no=batch.name,
+				use_serial_batch_fields=1,
+			),
 		],
 	)
 	stock_entry.set_stock_entry_type()
@@ -346,38 +335,6 @@ def split_batch(batch_no: str, item_code: str, warehouse: str, qty: float, new_b
 	stock_entry.submit()
 
 	return batch.name
-
-
-def make_batch_bundle(
-	item_code: str,
-	warehouse: str,
-	batches: dict[str, float],
-	company: str,
-	type_of_transaction: str,
-	qty: float,
-):
-	from frappe.utils import nowtime, today
-
-	from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import combine_datetime
-	from erpnext.stock.serial_batch_bundle import SerialBatchCreation
-
-	return (
-		SerialBatchCreation(
-			{
-				"item_code": item_code,
-				"warehouse": warehouse,
-				"posting_datetime": combine_datetime(today(), nowtime()),
-				"voucher_type": "Stock Entry",
-				"qty": qty,
-				"type_of_transaction": type_of_transaction,
-				"company": company,
-				"batches": batches,
-				"do_not_submit": True,
-			}
-		)
-		.make_serial_and_batch_bundle()
-		.name
-	)
 
 
 def validate_serial_no_with_batch(serial_nos, item_code):

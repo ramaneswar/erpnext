@@ -19,7 +19,6 @@ SLL_FIELDS = [
 	"warehouse",
 	"company",
 	"qty",
-	"delivered_qty",
 	"incoming_rate",
 	"outgoing_rate",
 	"stock_value_difference",
@@ -31,7 +30,6 @@ SLL_FIELDS = [
 	"voucher_detail_no",
 	"posting_datetime",
 	"type_of_transaction",
-	"is_cancelled",
 ]
 
 
@@ -71,7 +69,6 @@ def get_entry_batch(start):
 			entry.batch_no,
 			Coalesce(entry.warehouse, bundle.warehouse).as_("warehouse"),
 			entry.qty,
-			entry.delivered_qty,
 			entry.incoming_rate,
 			entry.outgoing_rate,
 			entry.stock_value_difference,
@@ -83,7 +80,6 @@ def get_entry_batch(start):
 			Coalesce(entry.voucher_detail_no, bundle.voucher_detail_no).as_("voucher_detail_no"),
 			Coalesce(entry.posting_datetime, bundle.posting_datetime).as_("posting_datetime"),
 			Coalesce(entry.type_of_transaction, bundle.type_of_transaction).as_("type_of_transaction"),
-			entry.is_cancelled,
 		)
 		.orderby(entry.name)
 		.limit(BATCH_SIZE)
@@ -107,7 +103,6 @@ def to_values(row):
 		row.warehouse,
 		row.company,
 		row.qty,
-		row.delivered_qty,
 		row.incoming_rate,
 		row.outgoing_rate,
 		row.stock_value_difference,
@@ -119,7 +114,6 @@ def to_values(row):
 		row.voucher_detail_no,
 		row.posting_datetime,
 		row.type_of_transaction,
-		row.is_cancelled,
 	)
 
 

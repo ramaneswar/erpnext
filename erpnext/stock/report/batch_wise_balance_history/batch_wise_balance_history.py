@@ -186,7 +186,7 @@ def get_stock_ledger_entries_for_batch_bundle(filters):
 			& (batch_package.voucher_no == sle.voucher_no)
 			& (batch_package.voucher_detail_no == sle.voucher_detail_no)
 			& (batch_package.warehouse == sle.warehouse)
-			& (batch_package.is_cancelled == 0)
+			& (batch_package.docstatus != 2)
 		)
 		.select(
 			# item_code/warehouse/posting_date are constant per grouped voucher_no+batch_no+warehouse

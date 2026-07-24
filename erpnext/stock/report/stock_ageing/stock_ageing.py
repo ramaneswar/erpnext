@@ -1110,7 +1110,6 @@ class FIFOSlots:
 			)
 			.where(
 				(sll.docstatus == 1)
-				& (sll.is_cancelled == 0)
 				& (sll.serial_no.isnotnull())
 				& (sll.serial_no != "")
 				& (sll.company == self.filters.get("company"))
@@ -1152,7 +1151,6 @@ class FIFOSlots:
 			)
 			.where(
 				(sll.docstatus == 1)
-				& (sll.is_cancelled == 0)
 				& (sll.batch_no.isnotnull())
 				& (sll.batch_no != "")
 				& (sll.company == self.filters.get("company"))

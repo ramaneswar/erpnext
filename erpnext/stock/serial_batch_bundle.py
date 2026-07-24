@@ -723,8 +723,7 @@ class SerialNoValuation:
 					Max(bundle_child.posting_datetime).as_("max_posting_dt"),
 				)
 				.where(
-					(bundle_child.is_cancelled == 0)
-					& (bundle_child.docstatus == 1)
+					(bundle_child.docstatus == 1)
 					& (bundle_child.type_of_transaction == "Inward")
 					& (bundle_child.qty > 0)
 					& (bundle_child.item_code == self.sle.item_code)
@@ -761,8 +760,7 @@ class SerialNoValuation:
 					Max(bundle_child.creation).as_("max_creation"),
 				)
 				.where(
-					(bundle_child.is_cancelled == 0)
-					& (bundle_child.docstatus == 1)
+					(bundle_child.docstatus == 1)
 					& (bundle_child.type_of_transaction == "Inward")
 					& (bundle_child.qty > 0)
 					& (bundle_child.item_code == self.sle.item_code)

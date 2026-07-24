@@ -1738,7 +1738,7 @@ def set_opening_stock_serial_batch_bundle(stock_reco):
 	if not (item_details.has_serial_no or item_details.has_batch_no):
 		return
 
-	bundle = SerialBatchCreation(
+	SerialBatchCreation(
 		{
 			"item_code": row.item_code,
 			"warehouse": row.warehouse,
@@ -1751,15 +1751,9 @@ def set_opening_stock_serial_batch_bundle(stock_reco):
 			"avg_rate": row.valuation_rate,
 			"type_of_transaction": "Inward",
 			"company": stock_reco.company,
-			"do_not_submit": True,
+			"ledger_is_outward": 0,
 		}
-	).make_serial_and_batch_bundle()
-
-	if not bundle:
-		return
-
-	row.db_set("serial_and_batch_bundle", bundle.name, update_modified=False)
-	row.serial_and_batch_bundle = bundle.name
+	).make_location_ledger_entries()
 
 
 def get_default_warehouse_for_opening_stock(item, company: str, warehouse: str | None):

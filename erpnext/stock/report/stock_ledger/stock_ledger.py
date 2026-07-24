@@ -528,12 +528,7 @@ def get_serial_and_batch_bundles(filters):
 		frappe.qb.from_(sll)
 		.select(sll.voucher_detail_no)
 		.distinct()
-		.where(
-			(sll.docstatus == 1)
-			& (sll.is_cancelled == 0)
-			& (sll.voucher_no.notnull())
-			& (sll.batch_no == filters.batch_no)
-		)
+		.where((sll.docstatus == 1) & (sll.voucher_no.notnull()) & (sll.batch_no == filters.batch_no))
 	)
 
 	return query.run(pluck=sll.voucher_detail_no)
@@ -658,7 +653,6 @@ def get_opening_balance_from_batch(filters, columns, sl_entries):
 			& (sabb_table.voucher_no == table.voucher_no)
 			& (sabb_table.voucher_detail_no == table.voucher_detail_no)
 			& (sabb_table.warehouse == table.warehouse)
-			& (sabb_table.is_cancelled == 0)
 		)
 		.select(
 			Sum(sabb_table.qty).as_("qty"),

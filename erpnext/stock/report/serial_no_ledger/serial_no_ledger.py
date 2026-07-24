@@ -170,7 +170,7 @@ def get_serial_nos(filters, stock_ledgers):
 	if not voucher_nos:
 		return bundle_wise_serial_nos
 
-	sll_filters = {"voucher_no": ["in", voucher_nos], "is_cancelled": 0, "serial_no": ["is", "set"]}
+	sll_filters = {"voucher_no": ["in", voucher_nos], "docstatus": ["!=", 2], "serial_no": ["is", "set"]}
 	if filters.get("serial_no"):
 		sll_filters["serial_no"] = filters.get("serial_no")
 

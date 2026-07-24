@@ -29,8 +29,7 @@
   "voucher_detail_no",
   "column_break_eykr",
   "posting_datetime",
-  "type_of_transaction",
-  "is_cancelled"
+  "type_of_transaction"
  ],
  "fields": [
   {
@@ -66,9 +65,10 @@
   },
   {
    "fieldname": "stock_value",
-   "fieldtype": "Float",
+   "fieldtype": "Currency",
    "label": "Stock Value",
    "no_copy": 1,
+   "options": "Company:company:default_currency",
    "read_only": 1
   },
   {
@@ -161,16 +161,18 @@
   },
   {
    "fieldname": "voucher_type",
-   "fieldtype": "Data",
+   "fieldtype": "Link",
    "label": "Voucher Type",
    "no_copy": 1,
+   "options": "DocType",
    "read_only": 1
   },
   {
    "fieldname": "voucher_no",
-   "fieldtype": "Data",
+   "fieldtype": "Dynamic Link",
    "label": "Voucher No",
    "no_copy": 1,
+   "options": "voucher_type",
    "read_only": 1,
    "search_index": 1
   },
@@ -194,14 +196,6 @@
    "fieldtype": "Column Break"
   },
   {
-   "default": "0",
-   "fieldname": "is_cancelled",
-   "fieldtype": "Check",
-   "label": "Is Cancelled",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
    "fieldname": "item_code",
    "fieldtype": "Link",
    "in_list_view": 1,
@@ -215,7 +209,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-07-24 09:30:00.000000",
+ "modified": "2026-07-24 11:45:00.000000",
  "modified_by": "Administrator",
  "module": "Stock",
  "name": "Stock Location Ledger",
