@@ -1328,6 +1328,7 @@ class update_entries_after:
 	def update_serial_batch_no_valuation(self, sle, doc, prev_sle=None):
 		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
 			get_serial_batch_valuation_details,
+			resync_location_balance,
 		)
 		from erpnext.stock.serial_batch_bundle import BatchNoValuation, SerialNoValuation
 
@@ -1393,6 +1394,8 @@ class update_entries_after:
 			# what not-yet-migrated readers see - keep its child row in sync too.
 			if frappe.db.exists("Serial and Batch Entry", d.name):
 				frappe.db.set_value("Serial and Batch Entry", d.name, values_to_update, update_modified=False)
+
+		resync_location_balance(self.item_code, sle.warehouse, sabb_data)
 
 		if total_qty:
 			avg_rate = tot_amt / total_qty
@@ -1842,7 +1845,8 @@ class update_entries_after:
 			new_sle = copy.deepcopy(sle)
 
 			new_sle.qty = new_sle.actual_qty
-			new_sle.batch_nos = frappe._dict({new_sle.batch_no: new_sle})
+			ledger_row = self.get_batch_ledger_row(sle) or new_sle
+			new_sle.batch_nos = frappe._dict({new_sle.batch_no: ledger_row})
 			batch_obj = BatchNoValuation(
 				sle=new_sle,
 				warehouse=new_sle.get("warehouse"),
@@ -1863,6 +1867,22 @@ class update_entries_after:
 		self.wh_data.stock_value = round_off_if_near_zero(self.wh_data.stock_value + stock_value_difference)
 		if self.wh_data.qty_after_transaction:
 			self.wh_data.valuation_rate = self.wh_data.stock_value / self.wh_data.qty_after_transaction
+
+	def get_batch_ledger_row(self, sle):
+		# calculate_avg_rate_for_non_batchwise_valuation persists the corrected incoming_rate/
+		# stock_value_difference onto ledger.name - that must be the real Stock Location Ledger
+		# row for this entry, not the Stock Ledger Entry's own name (a plain sle dict has no such
+		# row and silently swallows the correction otherwise).
+		rows = get_voucher_entries(
+			sle.voucher_type,
+			sle.voucher_no,
+			sle.voucher_detail_no,
+			sle.warehouse,
+			fields=["name", "qty", "batch_no"],
+			item_code=sle.item_code,
+			is_outward=1,
+		)
+		return next((row for row in rows if row.batch_no == sle.batch_no), None)
 
 	def check_if_allow_zero_valuation_rate(self, voucher_type, voucher_detail_no):
 		ref_item_dt = ""

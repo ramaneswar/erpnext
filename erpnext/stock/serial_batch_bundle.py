@@ -881,7 +881,10 @@ class BatchNoValuation:
 			self.set_stock_value_difference()
 
 	def get_batch_stock_before_date(self) -> list[dict]:
-		# Get batch wise stock value difference from Stock Location Ledger considering time condition
+		"""Batch-wise valuation prices a batch off the running qty_after_transaction/stock_value
+		carried on the most recent prior Stock Location Ledger row for that batch - those running
+		balances are kept correct by repost_location_balance/resync_location_balance - instead of
+		re-summing the batch's whole history on every valuation call."""
 		if not self.batchwise_valuation_batches:
 			return []
 
@@ -896,41 +899,49 @@ class BatchNoValuation:
 					child.creation < self.sle.creation
 				)
 
-		conditions = (
-			(child.item_code == self.sle.item_code)
-			& (child.warehouse == self.sle.warehouse)
-			& (child.batch_no.isin(self.batchwise_valuation_batches))
-			& (child.docstatus == 1)
-			& (child.type_of_transaction.isin(["Inward", "Outward"]))
-		)
-
-		# Important to exclude the current voucher detail no / voucher no to calculate the correct stock value difference
-		if self.sle.voucher_detail_no:
-			conditions &= child.voucher_detail_no != self.sle.voucher_detail_no
-		elif self.sle.voucher_no:
-			conditions &= child.voucher_no != self.sle.voucher_no
-
-		conditions &= child.voucher_type != "Pick List"
-		if timestamp_condition:
-			conditions &= timestamp_condition
-
-		# MariaDB carries a row lock on the grouped query below; on postgres the caller
-		# (calculate_avg_rate) serializes via a txn-scoped advisory lock on (item, warehouse)
-		# instead of row-locking the whole history (FOR UPDATE is invalid with GROUP BY there).
-		query = (
-			frappe.qb.from_(child)
-			.select(
-				child.batch_no,
-				Sum(child.stock_value_difference).as_("incoming_rate"),
-				Sum(child.qty).as_("qty"),
+		entries = []
+		for batch_no in self.batchwise_valuation_batches:
+			conditions = (
+				(child.item_code == self.sle.item_code)
+				& (child.warehouse == self.sle.warehouse)
+				& (child.batch_no == batch_no)
+				& (child.docstatus == 1)
+				& (child.type_of_transaction.isin(["Inward", "Outward"]))
 			)
-			.where(conditions)
-			.groupby(child.batch_no)
-		)
-		if frappe.db.db_type != "postgres":
-			query = query.for_update()
 
-		return query.run(as_dict=True)
+			# Important to exclude the current voucher detail no / voucher no to calculate the correct stock value difference
+			if self.sle.voucher_detail_no:
+				conditions &= child.voucher_detail_no != self.sle.voucher_detail_no
+			elif self.sle.voucher_no:
+				conditions &= child.voucher_no != self.sle.voucher_no
+
+			conditions &= child.voucher_type != "Pick List"
+			if timestamp_condition:
+				conditions &= timestamp_condition
+
+			query = (
+				frappe.qb.from_(child)
+				.select(child.qty_after_transaction, child.stock_value)
+				.where(conditions)
+				.orderby(child.posting_datetime, order=Order.desc)
+				.orderby(child.creation, order=Order.desc)
+				.limit(1)
+			)
+			if frappe.db.db_type != "postgres":
+				query = query.for_update()
+
+			row = query.run(as_dict=True)
+			entries.append(
+				frappe._dict(
+					{
+						"batch_no": batch_no,
+						"qty": flt(row[0].qty_after_transaction) if row else 0.0,
+						"incoming_rate": flt(row[0].stock_value) if row else 0.0,
+					}
+				)
+			)
+
+		return entries
 
 	def prepare_batches(self):
 		from erpnext.stock.utils import get_valuation_method
@@ -986,13 +997,16 @@ class BatchNoValuation:
 				self.batch_avg_rate[batch_no] = (
 					self.non_batchwise_balance_value[batch_no] / self.non_batchwise_balance_qty[batch_no]
 				)
-				self.stock_value_differece[batch_no] = self.non_batchwise_balance_value
+				self.stock_value_differece[batch_no] = self.non_batchwise_balance_value[batch_no]
 
 			stock_value_change = self.batch_avg_rate[batch_no] * ledger.qty
 			self.stock_value_change += stock_value_change
 
 			self.non_batchwise_balance_value[batch_no] -= stock_value_change
 			self.non_batchwise_balance_qty[batch_no] -= ledger.qty
+
+			if not ledger.get("name"):
+				continue
 
 			frappe.db.set_value(
 				"Stock Location Ledger",

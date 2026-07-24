@@ -442,7 +442,30 @@ def resolve_bundle_valuation(sle, prev_sle=None, is_outward=None):
 	else:
 		set_inward_entry_valuation(sle, entries, prev_sle)
 
+	resync_location_balance(sle.get("item_code"), sle.get("warehouse"), entries)
+
 	return summarize_entry_valuation(entries)
+
+
+def resync_location_balance(item_code, warehouse, entries):
+	"""BatchNoValuation prices a batch off the running qty_after_transaction/stock_value
+	carried on the most recent prior Stock Location Ledger row for that batch. Those running
+	balances are seeded before valuation runs (see make_stock_location_ledgers_from_sle), so
+	once valuation corrects an entry's stock_value_difference here, the running balance for
+	this entry and everything chronologically after it must be recomputed - otherwise later
+	entries would price off a stale (pre-valuation) stock_value."""
+	keys = {
+		(e.get("serial_no"), e.get("batch_no")) for e in entries if e.get("serial_no") or e.get("batch_no")
+	}
+	for serial_no, batch_no in keys:
+		repost_location_balance(
+			{
+				"item_code": item_code,
+				"warehouse": warehouse,
+				"serial_no": serial_no,
+				"batch_no": batch_no,
+			}
+		)
 
 
 def summarize_entry_valuation(entries):
@@ -1029,22 +1052,26 @@ def repost_qty_after_transaction_for_voucher(
 
 
 def repost_location_balance(row):
-	"""Recompute qty_after_transaction for one location key (item + warehouse +
-	serial/batch), carrying the running balance in posting order like Stock Ledger
-	Entry. Recomputing the whole key keeps backdated and out-of-order entries correct.
+	"""Recompute qty_after_transaction and stock_value for one location key (item +
+	warehouse + serial/batch), carrying the running balance in posting order like Stock
+	Ledger Entry. Recomputing the whole key keeps backdated and out-of-order entries
+	correct, and keeps BatchNoValuation's previous-row rate lookup accurate.
 	"""
 	entries = get_location_entries(row)
-	balance = 0.0
+	qty_balance = 0.0
+	value_balance = 0.0
 	for entry in entries:
-		balance += flt(entry.qty)
-		if flt(entry.qty_after_transaction) != balance:
-			frappe.db.set_value(
-				"Stock Location Ledger",
-				entry.name,
-				"qty_after_transaction",
-				balance,
-				update_modified=False,
-			)
+		qty_balance += flt(entry.qty)
+		value_balance += flt(entry.stock_value_difference)
+
+		updates = {}
+		if flt(entry.qty_after_transaction) != qty_balance:
+			updates["qty_after_transaction"] = qty_balance
+		if flt(entry.stock_value) != value_balance:
+			updates["stock_value"] = value_balance
+
+		if updates:
+			frappe.db.set_value("Stock Location Ledger", entry.name, updates, update_modified=False)
 
 
 def get_location_entries(row):
@@ -1056,7 +1083,13 @@ def get_location_entries(row):
 
 	return (
 		frappe.qb.from_(table)
-		.select(table.name, table.qty, table.qty_after_transaction)
+		.select(
+			table.name,
+			table.qty,
+			table.qty_after_transaction,
+			table.stock_value_difference,
+			table.stock_value,
+		)
 		.where(condition)
 		.orderby(table.posting_datetime, order=Order.asc)
 		.orderby(table.creation, order=Order.asc)
