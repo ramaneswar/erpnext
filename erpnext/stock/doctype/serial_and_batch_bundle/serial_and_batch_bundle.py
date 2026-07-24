@@ -11,7 +11,7 @@ import frappe.query_builder
 from frappe import _, _dict, bold
 from frappe.model.document import Document
 from frappe.model.naming import make_autoname
-from frappe.query_builder.functions import Concat_ws, Max, Sum
+from frappe.query_builder.functions import Max, Sum
 from frappe.utils import (
 	cint,
 	cstr,
@@ -278,7 +278,6 @@ class SerialandBatchBundle(Document):
 				"item_code": self.item_code,
 				"posting_datetime": self.posting_datetime,
 				"serial_nos": serial_nos,
-				"check_serial_nos": True,
 			}
 		)
 
@@ -2068,43 +2067,6 @@ def update_serial_batch_no_ledgers(bundle, entries, child_row, parent_doc, wareh
 	return doc
 
 
-def get_serial_and_batch_ledger(**kwargs):
-	kwargs = frappe._dict(kwargs)
-
-	sle_table = frappe.qb.DocType("Stock Ledger Entry")
-	serial_batch_table = frappe.qb.DocType("Serial and Batch Entry")
-
-	query = (
-		frappe.qb.from_(sle_table)
-		.inner_join(serial_batch_table)
-		.on(sle_table.serial_and_batch_bundle == serial_batch_table.parent)
-		.select(
-			serial_batch_table.serial_no,
-			serial_batch_table.warehouse,
-			serial_batch_table.batch_no,
-			serial_batch_table.qty,
-			serial_batch_table.incoming_rate,
-			serial_batch_table.voucher_detail_no,
-		)
-		.where(
-			(sle_table.item_code == kwargs.item_code)
-			& (sle_table.warehouse == kwargs.warehouse)
-			& (serial_batch_table.is_outward == 0)
-		)
-	)
-
-	if kwargs.serial_nos:
-		query = query.where(serial_batch_table.serial_no.isin(kwargs.serial_nos))
-
-	if kwargs.batch_nos:
-		query = query.where(serial_batch_table.batch_no.isin(kwargs.batch_nos))
-
-	if kwargs.fetch_incoming_rate:
-		query = query.where(sle_table.actual_qty > 0)
-
-	return query.run(as_dict=True)
-
-
 @frappe.whitelist()
 def get_auto_data(**kwargs):
 	kwargs = frappe._dict(kwargs)
@@ -2180,10 +2142,6 @@ def get_available_serial_nos(kwargs):
 
 		if not time_based_serial_nos:
 			return []
-
-		for sn in ignore_serial_nos:
-			if sn in time_based_serial_nos:
-				time_based_serial_nos.remove(sn)
 
 		filters["name"] = ("in", time_based_serial_nos)
 	elif ignore_serial_nos:
@@ -2288,58 +2246,51 @@ def get_non_expired_batches(batches):
 
 
 def get_serial_nos_based_on_posting_date(kwargs, ignore_serial_nos):
-	serial_nos = set()
-	data = get_stock_ledgers_for_serial_nos(kwargs)
-
-	bundle_wise_serial_nos = get_bundle_wise_serial_nos(data, kwargs)
-	for d in data:
-		if d.serial_and_batch_bundle:
-			if sns := bundle_wise_serial_nos.get(d.serial_and_batch_bundle):
-				if d.actual_qty > 0:
-					serial_nos.update(sns)
-				else:
-					serial_nos.difference_update(sns)
-
-		elif d.serial_no:
-			sns = parse_serial_nos(d.serial_no)
-			if d.actual_qty > 0:
-				serial_nos.update(sns)
-			else:
-				serial_nos.difference_update(sns)
-
-	serial_nos = list(serial_nos)
-
-	for serial_no in ignore_serial_nos:
-		if serial_no in serial_nos:
-			serial_nos.remove(serial_no)
-
-	return serial_nos
-
-
-def get_bundle_wise_serial_nos(data, kwargs):
-	bundle_wise_serial_nos = defaultdict(list)
-	bundles = list({d.serial_and_batch_bundle for d in data if d.serial_and_batch_bundle})
-	if not bundles:
-		return bundle_wise_serial_nos
-
-	sabe = frappe.qb.DocType("Serial and Batch Entry")
+	"""Replays Stock Location Ledger entries in time order (up to kwargs.posting_datetime, the
+	tiebreaker being kwargs.creation for same-instant backdated entries) to work out which serial
+	nos were actually in stock at that point - inward entries add the serial no, outward entries
+	remove it."""
+	sll = frappe.qb.DocType("Stock Location Ledger")
 	query = (
-		frappe.qb.from_(sabe)
-		.select(sabe.serial_no, sabe.parent)
-		.where(sabe.parent.isin(bundles))
-		.where(sabe.docstatus == 1)
-		.where(sabe.serial_no.isnotnull())
-		.where(sabe.serial_no != "")
+		frappe.qb.from_(sll)
+		.select(sll.serial_no, sll.is_outward)
+		.where((sll.docstatus == 1) & (sll.serial_no.isnotnull()) & (sll.serial_no != ""))
+		.orderby(sll.posting_datetime)
+		.orderby(sll.creation)
 	)
 
-	if kwargs.get("check_serial_nos") and kwargs.get("serial_nos"):
-		query = query.where(sabe.serial_no.isin(kwargs.get("serial_nos")))
+	timestamp_condition = sll.posting_datetime <= kwargs.posting_datetime
+	if kwargs.get("creation"):
+		timestamp_condition = (sll.posting_datetime < kwargs.posting_datetime) | (
+			(sll.posting_datetime == kwargs.posting_datetime) & (sll.creation < kwargs.creation)
+		)
+	query = query.where(timestamp_condition)
 
-	for d in query.run(as_dict=True):
-		if d.parent:
-			bundle_wise_serial_nos[d.parent].append(d.serial_no)
+	for field in ["warehouse", "item_code"]:
+		if not kwargs.get(field):
+			continue
 
-	return bundle_wise_serial_nos
+		value = kwargs.get(field)
+		query = query.where(sll[field].isin(value) if isinstance(value, list) else sll[field] == value)
+
+	serial_nos = kwargs.get("serial_nos") or kwargs.get("serial_no")
+	if serial_nos:
+		query = query.where(sll.serial_no.isin(serial_nos if isinstance(serial_nos, list) else [serial_nos]))
+
+	if kwargs.ignore_voucher_detail_no:
+		query = query.where(sll.voucher_detail_no != kwargs.ignore_voucher_detail_no)
+	elif kwargs.voucher_no:
+		query = query.where(sll.voucher_no != kwargs.voucher_no)
+
+	available_serial_nos = set()
+	for row in query.run(as_dict=True):
+		if row.is_outward:
+			available_serial_nos.discard(row.serial_no)
+		else:
+			available_serial_nos.add(row.serial_no)
+
+	available_serial_nos.difference_update(ignore_serial_nos)
+	return list(available_serial_nos)
 
 
 def get_reserved_voucher_details(kwargs):
@@ -2394,7 +2345,6 @@ def get_reserved_serial_nos_for_pos(kwargs):
 			"`tabPOS Invoice`.is_return",
 			"`tabPOS Invoice Item`.name as child_docname",
 			"`tabPOS Invoice`.name as parent_docname",
-			"`tabPOS Invoice Item`.serial_and_batch_bundle",
 		],
 		filters=[
 			["POS Invoice", "consolidated_invoice", "is", "not set"],
@@ -2404,18 +2354,6 @@ def get_reserved_serial_nos_for_pos(kwargs):
 			["POS Invoice", "name", "not in", kwargs.ignore_voucher_nos],
 		],
 	)
-
-	ids = [
-		pos_invoice.serial_and_batch_bundle
-		for pos_invoice in pos_invoices
-		if pos_invoice.serial_and_batch_bundle
-	]
-
-	if not ids:
-		return []
-
-	for d in get_serial_batch_ledgers(kwargs.item_code, docstatus=1, name=ids):
-		ignore_serial_nos.append(d.serial_no)
 
 	returned_serial_nos = []
 	for pos_invoice in pos_invoices:
@@ -2536,8 +2474,6 @@ def get_reserved_batches_for_pos(kwargs) -> dict:
 			POS_Invoice_Item.warehouse,
 			POS_Invoice_Item.name.as_("child_docname"),
 			POS_Invoice.name.as_("parent_docname"),
-			POS_Invoice_Item.use_serial_batch_fields,
-			POS_Invoice_Item.serial_and_batch_bundle,
 		)
 		.where(
 			(POS_Invoice.consolidated_invoice.isnull())
@@ -2554,26 +2490,6 @@ def get_reserved_batches_for_pos(kwargs) -> dict:
 
 	pos_invoices = pos_invoices.run(as_dict=True)
 
-	ids = [
-		pos_invoice.serial_and_batch_bundle
-		for pos_invoice in pos_invoices
-		if pos_invoice.serial_and_batch_bundle and not pos_invoice.use_serial_batch_fields
-	]
-
-	if ids:
-		for d in get_serial_batch_ledgers(kwargs.item_code, docstatus=1, name=ids):
-			key = (d.batch_no, d.warehouse)
-			if key not in pos_batches:
-				pos_batches[key] = frappe._dict(
-					{
-						"qty": d.qty,
-						"warehouse": d.warehouse,
-					}
-				)
-			else:
-				pos_batches[key].qty += d.qty
-
-	# POS invoices having batch without bundle (to handle old POS invoices)
 	for row in pos_invoices:
 		if not row.batch_no:
 			continue
@@ -2662,7 +2578,6 @@ def get_auto_batch_nos(kwargs):
 		kwargs["posting_datetime"] = combine_datetime(kwargs.get("posting_date"), kwargs.get("posting_time"))
 
 	available_batches = get_available_batches(kwargs)
-	stock_ledgers_batches = get_stock_ledgers_batches(kwargs)
 
 	pos_invoice_batches = frappe._dict()
 	if not kwargs.for_stock_levels:
@@ -2679,10 +2594,9 @@ def get_auto_batch_nos(kwargs):
 	if kwargs.get("is_pick_list"):
 		picked_batches = get_picked_batches(kwargs)
 
-	if stock_ledgers_batches or pos_invoice_batches or sre_reserved_batches or picked_batches:
+	if pos_invoice_batches or sre_reserved_batches or picked_batches:
 		update_available_batches(
 			available_batches,
-			stock_ledgers_batches,
 			pos_invoice_batches,
 			sre_reserved_batches,
 			picked_batches,
@@ -2957,42 +2871,6 @@ def get_available_batches(kwargs):
 	return data
 
 
-# For work order and subcontracting
-def get_voucher_wise_serial_batch_from_bundle(**kwargs) -> dict[str, dict]:
-	data = get_ledgers_from_serial_batch_bundle(**kwargs)
-	if not data:
-		return {}
-
-	group_by_voucher = {}
-
-	for row in data:
-		key = (row.item_code, row.warehouse, row.voucher_no)
-		if kwargs.get("get_subcontracted_item"):
-			# get_subcontracted_item = ("doctype", "field_name")
-			doctype, field_name = kwargs.get("get_subcontracted_item")
-
-			subcontracted_item_code = frappe.get_cached_value(doctype, row.voucher_detail_no, field_name)
-			key = (row.item_code, subcontracted_item_code, row.warehouse, row.voucher_no)
-
-		if key not in group_by_voucher:
-			group_by_voucher.setdefault(
-				key,
-				frappe._dict({"serial_nos": [], "batch_nos": defaultdict(float), "item_row": row}),
-			)
-
-		child_row = group_by_voucher[key]
-		if row.serial_no:
-			child_row["serial_nos"].append(row.serial_no)
-			child_row["item_row"].qty = len(child_row["serial_nos"]) * (
-				-1 if row.type_of_transaction == "Outward" else 1
-			)
-
-		if row.batch_no:
-			child_row["batch_nos"][row.batch_no] += row.qty
-
-	return group_by_voucher
-
-
 def get_picked_batches(kwargs) -> dict[str, dict]:
 	picked_batches = frappe._dict()
 
@@ -3051,247 +2929,6 @@ def get_picked_batches(kwargs) -> dict[str, dict]:
 			picked_batches[key].qty += row.qty
 
 	return picked_batches
-
-
-def get_picked_serial_nos(item_code, warehouse=None) -> list[str]:
-	table = frappe.qb.DocType("Serial and Batch Bundle")
-	child_table = frappe.qb.DocType("Serial and Batch Entry")
-	pick_list_table = frappe.qb.DocType("Pick List")
-
-	query = (
-		frappe.qb.from_(table)
-		.inner_join(child_table)
-		.on(table.name == child_table.parent)
-		.inner_join(pick_list_table)
-		.on(table.voucher_no == pick_list_table.name)
-		.select(
-			child_table.serial_no,
-		)
-		.where(
-			(table.docstatus != 2)
-			& (pick_list_table.status != "Completed")
-			& (table.type_of_transaction == "Outward")
-			& (table.is_cancelled == 0)
-			& (table.voucher_type == "Pick List")
-			& (table.voucher_no.isnotnull())
-		)
-	)
-
-	if item_code:
-		query = query.where(table.item_code == item_code)
-
-	if warehouse:
-		if isinstance(warehouse, list):
-			query = query.where(table.warehouse.isin(warehouse))
-		else:
-			query = query.where(table.warehouse == warehouse)
-
-	data = query.run(as_dict=True)
-	if not data:
-		return []
-
-	return [row.serial_no for row in data if row.serial_no]
-
-
-def get_ledgers_from_serial_batch_bundle(**kwargs) -> list[frappe._dict]:
-	bundle_table = frappe.qb.DocType("Serial and Batch Bundle")
-	serial_batch_table = frappe.qb.DocType("Serial and Batch Entry")
-
-	query = (
-		frappe.qb.from_(bundle_table)
-		.inner_join(serial_batch_table)
-		.on(bundle_table.name == serial_batch_table.parent)
-		.select(
-			serial_batch_table.serial_no,
-			bundle_table.warehouse,
-			bundle_table.item_code,
-			serial_batch_table.batch_no,
-			serial_batch_table.qty,
-			serial_batch_table.incoming_rate,
-			bundle_table.voucher_detail_no,
-			bundle_table.voucher_no,
-			bundle_table.posting_datetime,
-			bundle_table.type_of_transaction,
-		)
-		.where(
-			(bundle_table.docstatus == 1)
-			& (bundle_table.is_cancelled == 0)
-			& (bundle_table.type_of_transaction.isin(["Inward", "Outward"]))
-		)
-		.orderby(bundle_table.posting_datetime)
-	)
-
-	for key, val in kwargs.items():
-		if val is None:
-			continue
-
-		if not val and isinstance(val, list):
-			return []
-
-		if key == "get_subcontracted_item":
-			continue
-
-		if key in ["name", "item_code", "warehouse", "voucher_no", "company", "voucher_detail_no"]:
-			if isinstance(val, list):
-				query = query.where(bundle_table[key].isin(val))
-			else:
-				query = query.where(bundle_table[key] == val)
-		elif key in ["posting_datetime"]:
-			query = query.where(bundle_table[key] >= val)
-		else:
-			if isinstance(val, list):
-				query = query.where(serial_batch_table[key].isin(val))
-			else:
-				query = query.where(serial_batch_table[key] == val)
-
-	return query.run(as_dict=True)
-
-
-def get_stock_ledgers_for_serial_nos(kwargs):
-	"""
-	Fetch stock ledger entries based on various filters.
-	:param kwargs: Filters including posting_datetime, creation, warehouse, item_code, serial_nos, ignore_voucher_detail_no, voucher_no. Joins with Serial and Batch Entry table to filter based on serial numbers.
-	:return: List of stock ledger entries as dictionaries.
-	:rtype: list[dict]
-	"""
-
-	stock_ledger_entry = frappe.qb.DocType("Stock Ledger Entry")
-	serial_batch_entry = frappe.qb.DocType("Serial and Batch Entry")
-
-	query = (
-		frappe.qb.from_(stock_ledger_entry)
-		.select(
-			stock_ledger_entry.posting_datetime,
-			stock_ledger_entry.actual_qty,
-			stock_ledger_entry.serial_no,
-			stock_ledger_entry.serial_and_batch_bundle,
-			# creation is the ORDER BY tiebreaker; postgres requires ORDER BY columns to be in the
-			# select list when the query is DISTINCT (added below for serial-no filters). It is unique
-			# per SLE so it doesn't change the distinct row set (serial_and_batch_bundle already is).
-			stock_ledger_entry.creation,
-		)
-		.where(stock_ledger_entry.is_cancelled == 0)
-		.orderby(stock_ledger_entry.posting_datetime)
-		.orderby(stock_ledger_entry.creation)
-	)
-
-	if kwargs.get("posting_datetime"):
-		timestamp_condition = stock_ledger_entry.posting_datetime <= kwargs.posting_datetime
-
-		if kwargs.get("creation"):
-			timestamp_condition = stock_ledger_entry.posting_datetime < kwargs.posting_datetime
-
-			timestamp_condition |= (stock_ledger_entry.posting_datetime == kwargs.posting_datetime) & (
-				stock_ledger_entry.creation < kwargs.creation
-			)
-
-		query = query.where(timestamp_condition)
-
-	for field in ["warehouse", "item_code"]:
-		if not kwargs.get(field):
-			continue
-
-		if isinstance(kwargs.get(field), list):
-			query = query.where(stock_ledger_entry[field].isin(kwargs.get(field)))
-		else:
-			query = query.where(stock_ledger_entry[field] == kwargs.get(field))
-
-	serial_nos = kwargs.get("serial_nos") or kwargs.get("serial_no")
-	if serial_nos and not isinstance(serial_nos, list):
-		serial_nos = [serial_nos]
-
-	if serial_nos:
-		import re
-
-		escaped_serial_nos = [re.escape(sn) for sn in serial_nos if sn]
-		regex_pattern = r"\n(" + "|".join(escaped_serial_nos) + r")\n"
-
-		query = (
-			query.left_join(serial_batch_entry)
-			.on(stock_ledger_entry.serial_and_batch_bundle == serial_batch_entry.parent)
-			.where(
-				serial_batch_entry.serial_no.isin(serial_nos)
-				| Concat_ws("", "\n", stock_ledger_entry.serial_no, "\n").regexp(regex_pattern)
-			)
-			.distinct()
-		)
-
-	if kwargs.ignore_voucher_detail_no:
-		query = query.where(stock_ledger_entry.voucher_detail_no != kwargs.ignore_voucher_detail_no)
-
-	elif kwargs.voucher_no:
-		query = query.where(stock_ledger_entry.voucher_no != kwargs.voucher_no)
-
-	return query.run(as_dict=True)
-
-
-def get_stock_ledgers_batches(kwargs):
-	stock_ledger_entry = frappe.qb.DocType("Stock Ledger Entry")
-	batch_table = frappe.qb.DocType("Batch")
-
-	query = (
-		frappe.qb.from_(stock_ledger_entry)
-		.inner_join(batch_table)
-		.on(stock_ledger_entry.batch_no == batch_table.name)
-		.select(
-			stock_ledger_entry.warehouse,
-			Max(stock_ledger_entry.item_code).as_("item_code"),
-			Sum(stock_ledger_entry.actual_qty).as_("qty"),
-			stock_ledger_entry.batch_no,
-			Max(batch_table.expiry_date).as_("expiry_date"),
-		)
-		.where((stock_ledger_entry.is_cancelled == 0) & (stock_ledger_entry.batch_no.isnotnull()))
-		.groupby(stock_ledger_entry.batch_no, stock_ledger_entry.warehouse)
-	)
-
-	if kwargs.get("company"):
-		query = query.where(stock_ledger_entry.company == kwargs.get("company"))
-
-	for field in ["warehouse", "item_code", "batch_no"]:
-		if not kwargs.get(field):
-			continue
-
-		if isinstance(kwargs.get(field), list):
-			query = query.where(stock_ledger_entry[field].isin(kwargs.get(field)))
-		else:
-			query = query.where(stock_ledger_entry[field] == kwargs.get(field))
-
-	if not kwargs.get("for_stock_levels"):
-		query = query.where((batch_table.expiry_date >= today()) | (batch_table.expiry_date.isnull()))
-
-	if kwargs.get("posting_datetime"):
-		timestamp_condition = stock_ledger_entry.posting_datetime <= kwargs.posting_datetime
-
-		if kwargs.get("creation"):
-			timestamp_condition = stock_ledger_entry.posting_datetime < kwargs.posting_datetime
-
-			timestamp_condition |= (stock_ledger_entry.posting_datetime == kwargs.posting_datetime) & (
-				stock_ledger_entry.creation < kwargs.creation
-			)
-
-		query = query.where(timestamp_condition)
-
-	if kwargs.get("ignore_voucher_nos"):
-		query = query.where(stock_ledger_entry.voucher_no.notin(kwargs.get("ignore_voucher_nos")))
-
-	# order by aggregates (one row per batch_no+warehouse); raw columns aren't valid under GROUP BY on postgres
-	if kwargs.based_on == "LIFO":
-		query = query.orderby(Max(batch_table.creation), order=frappe.qb.desc)
-	elif kwargs.based_on == "Expiry":
-		query = query.orderby(Max(batch_table.expiry_date))
-	else:
-		query = query.orderby(Max(batch_table.creation))
-
-	data = query.run(as_dict=True)
-	batches = {}
-	for d in data:
-		key = (d.batch_no, d.warehouse)
-		if key not in batches:
-			batches[key] = d
-		else:
-			batches[key].qty += d.qty
-
-	return batches
 
 
 @frappe.whitelist()

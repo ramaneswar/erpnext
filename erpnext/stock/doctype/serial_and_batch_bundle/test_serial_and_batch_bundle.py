@@ -1603,36 +1603,39 @@ class TestSerialandBatchBundleLogic(ERPNextTestSuite):
 		serialized.calculate_total_qty(save=False)
 		self.assertEqual(serialized.total_qty, 1)
 
-	def test_get_bundle_wise_serial_nos(self):
+	def test_get_serial_nos_based_on_posting_date(self):
 		from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import (
-			get_bundle_wise_serial_nos,
+			get_serial_nos_based_on_posting_date,
+		)
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			get_serial_nos_for_voucher,
 		)
 
 		item_code = make_item(properties={"has_serial_no": 1, "serial_no_series": "TEST-BWSN-.#####"}).name
+		warehouse = "_Test Warehouse - _TC"
 
-		bundles = []
-		for _ in range(2):
-			se = make_stock_entry(
-				item_code=item_code,
-				target="_Test Warehouse - _TC",
-				qty=3,
-				rate=100,
-			)
-			bundles.append(se.items[0].serial_and_batch_bundle)
+		se_in = make_stock_entry(item_code=item_code, target=warehouse, qty=3, rate=100)
+		serial_nos = get_serial_nos_for_voucher(se_in.doctype, se_in.name, warehouse=warehouse)
 
-		data = [frappe._dict(serial_and_batch_bundle=bundle) for bundle in bundles]
-
-		self.assertEqual(get_bundle_wise_serial_nos([], {}), {})
-
-		bundle_wise_serial_nos = get_bundle_wise_serial_nos(data, {})
-		for bundle in bundles:
-			self.assertEqual(sorted(bundle_wise_serial_nos[bundle]), get_serial_nos_from_bundle(bundle))
-
-		# check_serial_nos must restrict the result to the requested serial nos
-		serial_no = get_serial_nos_from_bundle(bundles[0])[0]
-		bundle_wise_serial_nos = get_bundle_wise_serial_nos(
-			data, {"check_serial_nos": True, "serial_nos": [serial_no]}
+		kwargs = frappe._dict(
+			{
+				"item_code": item_code,
+				"warehouse": warehouse,
+				"posting_datetime": combine_datetime(se_in.posting_date, se_in.posting_time),
+			}
 		)
+		available = get_serial_nos_based_on_posting_date(kwargs, [])
+		self.assertEqual(sorted(available), sorted(serial_nos))
 
-		self.assertNotIn(bundles[1], bundle_wise_serial_nos)
-		self.assertEqual(bundle_wise_serial_nos[bundles[0]], [serial_no])
+		# consuming one serial no removes it from the availability computed as of a later point in time
+		se_out = make_stock_entry(
+			item_code=item_code,
+			source=warehouse,
+			qty=1,
+			serial_no=serial_nos[0],
+			use_serial_batch_fields=1,
+		)
+		kwargs.posting_datetime = combine_datetime(se_out.posting_date, se_out.posting_time)
+		available = get_serial_nos_based_on_posting_date(kwargs, [])
+		self.assertNotIn(serial_nos[0], available)
+		self.assertEqual(sorted(available), sorted(serial_nos[1:]))
