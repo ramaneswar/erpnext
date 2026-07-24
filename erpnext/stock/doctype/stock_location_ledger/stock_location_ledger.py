@@ -5,9 +5,10 @@ import json
 from collections import defaultdict
 
 import frappe
+from frappe import _, bold
 from frappe.model.document import Document
 from frappe.query_builder import Order
-from frappe.utils import cint, flt, now, parse_json
+from frappe.utils import cint, flt, format_datetime, get_link_to_form, now, parse_json
 
 LOCATION_KEY_FIELDS = ("item_code", "warehouse", "serial_no", "batch_no")
 
@@ -43,9 +44,11 @@ class StockLocationLedger(Document):
 	pass
 
 
-def make_stock_location_ledgers_from_sle(sle):
+def make_stock_location_ledgers_from_sle(sle, allow_negative_stock=False):
 	if cint(sle.get("is_cancelled")):
-		cancel_stock_location_ledgers(sle.get("voucher_type"), sle.get("voucher_no"))
+		cancel_stock_location_ledgers(
+			sle.get("voucher_type"), sle.get("voucher_no"), allow_negative_stock=allow_negative_stock
+		)
 		return
 
 	adopt_orphan_draft_ledgers(sle)
@@ -61,9 +64,10 @@ def make_stock_location_ledgers_from_sle(sle):
 			sle.get("voucher_detail_no"),
 			sle.get("warehouse"),
 			sle.get("item_code"),
+			allow_negative_stock=allow_negative_stock,
 		)
 	else:
-		create_stock_location_ledgers(sle)
+		create_stock_location_ledgers(sle, allow_negative_stock=allow_negative_stock)
 
 
 def validate_ledger_promotion(sle):
@@ -155,7 +159,7 @@ def drop_stale_ledgers(names):
 		frappe.db.delete("Stock Location Ledger", {"name": ("in", names), "docstatus": ("in", [0, 2])})
 
 
-def create_stock_location_ledgers(sle):
+def create_stock_location_ledgers(sle, allow_negative_stock=False):
 	entries = get_serial_batch_details(sle)
 	if not entries:
 		return
@@ -164,13 +168,22 @@ def create_stock_location_ledgers(sle):
 	drop_stale_ledgers([value[0] for value in values])
 	frappe.db.bulk_insert("Stock Location Ledger", list(SLL_INSERT_FIELDS), values, ignore_duplicates=True)
 
-	keys = {
-		(sle.get("item_code"), sle.get("warehouse"), e.get("serial_no"), e.get("batch_no")) for e in entries
-	}
-	for item_code, warehouse, serial_no, batch_no in keys:
-		repost_location_balance(
-			{"item_code": item_code, "warehouse": warehouse, "serial_no": serial_no, "batch_no": batch_no}
+	seen = {}
+	for e in entries:
+		key = frappe._dict(
+			{
+				"item_code": sle.get("item_code"),
+				"warehouse": sle.get("warehouse"),
+				"serial_no": e.get("serial_no"),
+				"batch_no": e.get("batch_no"),
+			}
 		)
+		seen[(key.item_code, key.warehouse, key.serial_no, key.batch_no)] = key
+
+	for key in seen.values():
+		repost_location_balance(key)
+
+	validate_no_negative_balance(list(seen.values()), allow_negative_stock=allow_negative_stock)
 
 
 def make_draft_ledgers_from_bundle(bundle):
@@ -970,7 +983,12 @@ def build_location_values(sle, entry, docstatus=1):
 
 
 def submit_stock_location_ledgers(
-	voucher_type, voucher_no, voucher_detail_no=None, warehouse=None, item_code=None
+	voucher_type,
+	voucher_no,
+	voucher_detail_no=None,
+	warehouse=None,
+	item_code=None,
+	allow_negative_stock=False,
 ):
 	_set_docstatus(
 		voucher_type,
@@ -981,14 +999,16 @@ def submit_stock_location_ledgers(
 		warehouse=warehouse,
 		item_code=item_code,
 	)
-	repost_qty_after_transaction_for_voucher(
+	keys = repost_qty_after_transaction_for_voucher(
 		voucher_type, voucher_no, voucher_detail_no, warehouse, item_code
 	)
+	validate_no_negative_balance(keys, allow_negative_stock=allow_negative_stock)
 
 
-def cancel_stock_location_ledgers(voucher_type, voucher_no):
+def cancel_stock_location_ledgers(voucher_type, voucher_no, allow_negative_stock=False):
 	_set_docstatus(voucher_type, voucher_no, 1, 2, is_cancelled=1)
-	repost_qty_after_transaction_for_voucher(voucher_type, voucher_no, include_cancelled=True)
+	keys = repost_qty_after_transaction_for_voucher(voucher_type, voucher_no, include_cancelled=True)
+	validate_no_negative_balance(keys, allow_negative_stock=allow_negative_stock)
 
 
 def _set_docstatus(
@@ -1042,13 +1062,99 @@ def repost_qty_after_transaction_for_voucher(
 
 	rows = frappe.qb.from_(table).select(*LOCATION_KEY_FIELDS).where(condition).run(as_dict=True)
 
-	seen = set()
+	seen = {}
 	for row in rows:
 		key = tuple(row.get(field) for field in LOCATION_KEY_FIELDS)
 		if key in seen:
 			continue
-		seen.add(key)
+		seen[key] = row
 		repost_location_balance(row)
+
+	return list(seen.values())
+
+
+def validate_no_negative_balance(keys, allow_negative_stock=False):
+	"""Single home for serial/batch negative-stock enforcement, replacing the scattered
+	bundle-era checks (bundle validate/cancel-time qty checks, the cached Batch.batch_qty
+	counter, the Stock Ledger Entry.batch_no window-function scan). repost_location_balance
+	already recomputed the *entire* chronological qty_after_transaction chain for each key
+	before this runs, so a backdated entry that pushes a later, already-submitted row negative
+	is caught here too - no separate future-lookahead bookkeeping needed."""
+	if allow_negative_stock or not keys:
+		return
+
+	from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import (
+		allow_negative_stock_for_batch,
+		get_serial_no_reservation,
+	)
+	from erpnext.stock.stock_ledger import NegativeStockError, is_negative_stock_allowed
+
+	table = frappe.qb.DocType("Stock Location Ledger")
+	precision = cint(frappe.db.get_default("float_precision")) or 2
+
+	for key in keys:
+		item_code = key.get("item_code")
+		warehouse = key.get("warehouse")
+		serial_no = key.get("serial_no")
+		batch_no = key.get("batch_no")
+
+		if not (serial_no or batch_no):
+			continue
+		if is_negative_stock_allowed(item_code=item_code):
+			continue
+		if batch_no and allow_negative_stock_for_batch(batch_no):
+			continue
+
+		condition = (
+			(table.item_code == item_code)
+			& (table.warehouse == warehouse)
+			& (table.docstatus == 1)
+			& (table.is_cancelled == 0)
+			& (table.qty_after_transaction < 0)
+		)
+		condition &= table.serial_no == serial_no if serial_no else table.serial_no.isnull()
+		condition &= table.batch_no == batch_no if batch_no else table.batch_no.isnull()
+
+		violation = (
+			frappe.qb.from_(table)
+			.select(
+				table.qty_after_transaction,
+				table.posting_datetime,
+				table.voucher_type,
+				table.voucher_no,
+			)
+			.where(condition)
+			.orderby(table.posting_datetime)
+			.orderby(table.creation)
+			.limit(1)
+		).run(as_dict=True)
+
+		if not violation:
+			continue
+
+		deficit = flt(violation[0].qty_after_transaction, precision)
+		if not (deficit < 0 and abs(deficit) > 0.0001):
+			continue
+
+		message = _("{0} units of {1} {2} needed in {3} on {4} for {5} to complete this transaction.").format(
+			abs(deficit),
+			_("Batch") if batch_no else _("Serial No"),
+			bold(batch_no or serial_no),
+			get_link_to_form("Warehouse", warehouse),
+			format_datetime(violation[0].posting_datetime),
+			get_link_to_form(violation[0].voucher_type, violation[0].voucher_no),
+		)
+
+		if serial_no:
+			reservation = get_serial_no_reservation(item_code, serial_no, warehouse)
+			if reservation:
+				message += " " + _("Serial No {0} is reserved for {1} via {2}.").format(
+					bold(serial_no),
+					reservation.voucher_type,
+					get_link_to_form(reservation.voucher_type, reservation.voucher_no),
+				)
+
+		frappe.throw(message, NegativeStockError, title=_("Insufficient Stock"))
 
 
 def repost_location_balance(row):

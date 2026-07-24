@@ -207,12 +207,7 @@ class StockLedgerService:
 		from erpnext.stock.stock_ledger import make_sl_entries
 
 		make_sl_entries(sl_entries, allow_negative_stock, via_landed_cost_voucher)
-		update_batch_qty(
-			self.doc.doctype,
-			self.doc.name,
-			self.doc.docstatus,
-			via_landed_cost_voucher=via_landed_cost_voucher,
-		)
+		update_batch_qty(self.doc.doctype, self.doc.name, self.doc.docstatus)
 
 		SerialBatchBundleService(self.doc).validate_reserved_batches()
 

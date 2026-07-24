@@ -809,13 +809,12 @@ class TestPOSInvoice(POSInvoiceTestMixin):
 				self.assertEqual(batch.qty, 30)
 
 	def test_pos_batch_item_qty_validation(self):
-		from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import (
-			BatchNegativeStockError,
-		)
+		"""Negative-stock enforcement now happens on Stock Location Ledger submit, not at
+		bundle-creation time - so this needs an actual second POS Invoice submit to trigger it."""
 		from erpnext.stock.doctype.stock_reconciliation.test_stock_reconciliation import (
 			create_batch_item_with_batch,
 		)
-		from erpnext.stock.serial_batch_bundle import SerialBatchCreation
+		from erpnext.stock.stock_ledger import NegativeStockError
 
 		create_batch_item_with_batch("_BATCH ITEM", "TestBatch 01")
 		item = frappe.get_doc("Item", "_BATCH ITEM")
@@ -838,23 +837,16 @@ class TestPOSInvoice(POSInvoiceTestMixin):
 		pos_inv1.save()
 		pos_inv1.submit()
 
-		pos_inv2 = create_pos_invoice(item=item.name, rate=300, qty=2, do_not_submit=1)
-
-		sn_doc = SerialBatchCreation(
-			{
-				"item_code": item.name,
-				"warehouse": pos_inv2.items[0].warehouse,
-				"voucher_type": "POS Invoice",
-				"voucher_no": pos_inv2.name,
-				"qty": 2,
-				"avg_rate": 300,
-				"batches": frappe._dict({"TestBatch 01": 2}),
-				"type_of_transaction": "Outward",
-				"company": pos_inv2.company,
-			}
+		pos_inv2 = create_pos_invoice(
+			item=item.name, rate=300, qty=2, do_not_submit=1, batch_no="TestBatch 01"
 		)
+		pos_inv2.append(
+			"payments",
+			{"mode_of_payment": "Cash", "amount": 600},
+		)
+		pos_inv2.save()
 
-		self.assertRaises(BatchNegativeStockError, sn_doc.make_serial_and_batch_bundle)
+		self.assertRaises(NegativeStockError, pos_inv2.submit)
 
 		# teardown
 		pos_inv1.reload()

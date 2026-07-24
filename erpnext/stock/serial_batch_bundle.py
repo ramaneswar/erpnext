@@ -1846,7 +1846,10 @@ def get_serial_nos_batch(serial_nos):
 	)
 
 
-def update_batch_qty(voucher_type, voucher_no, docstatus, via_landed_cost_voucher=False):
+def update_batch_qty(voucher_type, voucher_no, docstatus):
+	# Negative-stock enforcement lives on Stock Location Ledger submit/cancel
+	# (validate_no_negative_balance) - this only keeps the Batch.batch_qty display/report
+	# cache in sync, it does not re-validate.
 	batches = get_batchwise_qty(voucher_type, voucher_no)
 	if not batches:
 		return
@@ -1855,9 +1858,6 @@ def update_batch_qty(voucher_type, voucher_no, docstatus, via_landed_cost_vouche
 	for batch, qty in sorted(batches.items()):
 		current_qty = get_batch_current_qty(batch)
 		current_qty += flt(qty, precision) * (-1 if docstatus == 2 else 1)
-
-		if not via_landed_cost_voucher and current_qty < 0:
-			throw_negative_batch_validation(batch, current_qty)
 
 		frappe.db.set_value("Batch", batch, "batch_qty", current_qty)
 
@@ -1868,16 +1868,6 @@ def get_batch_current_qty(batch):
 	batch_qty = query.run()
 
 	return flt(batch_qty[0][0]) if batch_qty else 0.0
-
-
-def throw_negative_batch_validation(batch_no, qty):
-	# This validation is important for backdated stock transactions with batch items
-	frappe.throw(
-		_(
-			"The Batch {0} has negative batch quantity {1}. To fix this, go to the batch and click on Recalculate Batch Qty. If the issue still persists, create an inward entry."
-		).format(bold(get_link_to_form("Batch", batch_no)), bold(qty)),
-		title=_("Negative Stock Error"),
-	)
 
 
 def get_batchwise_qty(voucher_type, voucher_no):

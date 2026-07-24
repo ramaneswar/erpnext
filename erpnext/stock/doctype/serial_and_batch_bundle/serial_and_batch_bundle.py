@@ -16,8 +16,6 @@ from frappe.utils import (
 	cint,
 	cstr,
 	flt,
-	format_datetime,
-	get_datetime,
 	get_link_to_form,
 	getdate,
 	now,
@@ -41,15 +39,7 @@ class SerialNoExistsInFutureTransactionError(frappe.ValidationError):
 	pass
 
 
-class BatchNegativeStockError(frappe.ValidationError):
-	pass
-
-
 class SerialNoDuplicateError(frappe.ValidationError):
-	pass
-
-
-class SerialNoWarehouseError(frappe.ValidationError):
 	pass
 
 
@@ -266,65 +256,6 @@ class SerialandBatchBundle(Document):
 				if not row.batch_no:
 					row.batch_no = serial_no_batch.get(row.serial_no)
 
-	def validate_serial_nos_inventory(self):
-		if not (self.has_serial_no and self.type_of_transaction == "Outward"):
-			return
-
-		if self.voucher_type == "Stock Reconciliation":
-			serial_nos, batches = self.get_serial_nos_for_validate()
-		else:
-			serial_nos = [d.serial_no for d in self.entries if d.serial_no]
-
-		if not serial_nos:
-			return
-
-		kwargs = {
-			"item_code": self.item_code,
-			"warehouse": self.warehouse,
-			"check_serial_nos": True,
-			"serial_nos": serial_nos,
-			"sabb_voucher_type": self.voucher_type,
-			"sabb_voucher_no": self.voucher_no,
-			"sabb_voucher_detail_no": self.voucher_detail_no,
-		}
-
-		if self.voucher_type == "POS Invoice":
-			kwargs["ignore_voucher_nos"] = [self.voucher_no]
-
-		if self.voucher_type == "Stock Reconciliation":
-			kwargs.update(
-				{
-					"voucher_no": self.voucher_no,
-					"posting_datetime": self.posting_datetime,
-				}
-			)
-
-		available_serial_nos = get_available_serial_nos(frappe._dict(kwargs))
-
-		serial_no_warehouse = {}
-		for data in available_serial_nos:
-			if data.serial_no not in serial_nos:
-				continue
-
-			serial_no_warehouse[data.serial_no] = data.warehouse
-
-		for serial_no in serial_nos:
-			if not serial_no_warehouse.get(serial_no) or serial_no_warehouse.get(serial_no) != self.warehouse:
-				reservation = get_serial_no_reservation(self.item_code, serial_no, self.warehouse)
-				if reservation:
-					self.throw_error_message(
-						f"Serial No {bold(serial_no)} is in warehouse {bold(self.warehouse)}"
-						f" but is reserved for {reservation.voucher_type} {bold(reservation.voucher_no)}"
-						f" via {get_link_to_form('Stock Reservation Entry', reservation.name)}."
-						f" Please use an unreserved serial number or cancel the reservation.",
-						SerialNoWarehouseError,
-					)
-				else:
-					self.throw_error_message(
-						f"Serial No {bold(serial_no)} is not present in the warehouse {bold(self.warehouse)}.",
-						SerialNoWarehouseError,
-					)
-
 	def validate_serial_nos_duplicate(self):
 		# Don't inward same serial number multiple times
 		if self.voucher_type in ["POS Invoice", "Pick List"]:
@@ -390,7 +321,7 @@ class SerialandBatchBundle(Document):
 	def throw_error_message(self, message, exception=frappe.ValidationError):
 		frappe.throw(_(message), exception, title=_("Error"))
 
-	def set_incoming_rate(self, parent=None, row=None, save=False, allow_negative_stock=False, prev_sle=None):
+	def set_incoming_rate(self, parent=None, row=None, save=False, prev_sle=None):
 		if self.type_of_transaction not in ["Inward", "Outward"] or self.voucher_type in [
 			"Installation Note",
 			"Job Card",
@@ -402,9 +333,7 @@ class SerialandBatchBundle(Document):
 		if return_against := self.get_return_against(parent=parent):
 			self.set_valuation_rate_for_return_entry(return_against, row, save, prev_sle=prev_sle)
 		elif self.type_of_transaction == "Outward":
-			self.set_incoming_rate_for_outward_transaction(
-				row, save, allow_negative_stock=allow_negative_stock
-			)
+			self.set_incoming_rate_for_outward_transaction(row, save)
 		else:
 			self.set_incoming_rate_for_inward_transaction(row, save, prev_sle=prev_sle)
 
@@ -630,7 +559,7 @@ class SerialandBatchBundle(Document):
 					{"incoming_rate": row.incoming_rate, "stock_value_difference": row.stock_value_difference}
 				)
 
-	def set_incoming_rate_for_outward_transaction(self, row=None, save=False, allow_negative_stock=False):
+	def set_incoming_rate_for_outward_transaction(self, row=None, save=False):
 		from erpnext.stock.utils import get_valuation_method
 
 		sle = self.get_sle_for_outward_transaction()
@@ -656,8 +585,6 @@ class SerialandBatchBundle(Document):
 		val_method = get_valuation_method(self.item_code, self.company)
 
 		for d in self.entries:
-			available_qty = 0
-
 			if self.has_serial_no:
 				d.incoming_rate = abs(sn_obj.serial_no_incoming_rate.get(d.serial_no, 0.0))
 			else:
@@ -684,14 +611,6 @@ class SerialandBatchBundle(Document):
 				else:
 					d.incoming_rate = abs(flt(sn_obj.batch_avg_rate.get(d.batch_no)))
 
-				precision = d.precision("qty")
-				available_qty = flt(sn_obj.available_qty.get(d.batch_no), precision)
-				if self.docstatus == 1:
-					available_qty += flt(d.qty, precision)
-
-				if not allow_negative_stock:
-					self.validate_negative_batch(d.batch_no, available_qty)
-
 			d.stock_value_difference = flt(d.qty) * flt(d.incoming_rate)
 
 			if save:
@@ -702,29 +621,6 @@ class SerialandBatchBundle(Document):
 						"stock_queue": d.get("stock_queue"),
 					}
 				)
-
-	def validate_negative_batch(self, batch_no, available_qty):
-		if available_qty < 0 and not self.is_stock_reco_for_valuation_adjustment(available_qty):
-			frappe.throw(
-				_("Batch No {0} of Item {1} has negative stock of quantity {2} in the warehouse {3}").format(
-					bold(batch_no), bold(self.item_code), bold(available_qty), self.warehouse
-				),
-				BatchNegativeStockError,
-			)
-
-	def is_stock_reco_for_valuation_adjustment(self, available_qty):
-		if (
-			self.voucher_type == "Stock Reconciliation"
-			and self.type_of_transaction == "Outward"
-			and self.voucher_detail_no
-			and (
-				abs(frappe.db.get_value("Stock Reconciliation Item", self.voucher_detail_no, "qty"))
-				== abs(available_qty)
-			)
-		):
-			return True
-
-		return False
 
 	def get_sle_for_outward_transaction(self):
 		sle = frappe._dict(
@@ -1491,8 +1387,6 @@ class SerialandBatchBundle(Document):
 
 	def on_submit(self):
 		self.validate_docstatus()
-		self.validate_serial_nos_inventory()
-		self.validate_batch_quantity()
 
 	def validate_docstatus(self):
 		for row in self.entries:
@@ -1550,61 +1444,10 @@ class SerialandBatchBundle(Document):
 
 	def validate_serial_and_batch_inventory(self):
 		self.check_future_entries_exists(is_cancelled=True)
-		self.validate_batch_inventory()
-
-	def validate_batch_inventory(self):
-		if not self.has_batch_no:
-			return
-
-		batches = [d.batch_no for d in self.entries if d.batch_no]
-		if not batches:
-			return
-
-		available_batches = get_auto_batch_nos(
-			frappe._dict(
-				{
-					"item_code": self.item_code,
-					"warehouse": self.warehouse,
-					"batch_no": batches,
-					"consider_negative_batches": True,
-				}
-			)
-		)
-
-		if not available_batches:
-			return
-
-		available_batches = get_available_batches_qty(available_batches)
-		for batch_no in batches:
-			if batch_no in available_batches and available_batches[batch_no] < 0:
-				if flt(available_batches.get(batch_no)) < 0:
-					self.validate_negative_batch(batch_no, available_batches[batch_no])
-
-				self.throw_error_message(
-					f"Batch {bold(batch_no)} is not available in the selected warehouse {self.warehouse}"
-				)
 
 	def on_cancel(self):
 		self.validate_voucher_no_docstatus()
-		self.validate_batch_quantity()
 		self.remove_source_document_no()
-
-	def validate_batch_quantity(self):
-		if not self.has_batch_no:
-			return
-
-		if self.type_of_transaction != "Outward" or (
-			self.voucher_type == "Stock Reconciliation" and self.type_of_transaction == "Outward"
-		):
-			return
-
-		batch_wise_available_qty = self.get_batchwise_available_qty()
-		precision = frappe.get_precision("Serial and Batch Entry", "qty")
-
-		for d in self.entries:
-			available_qty = batch_wise_available_qty.get(d.batch_no, 0)
-			if flt(available_qty, precision) < 0:
-				self.throw_negative_batch(d.batch_no, available_qty, precision)
 
 	def remove_source_document_no(self):
 		if not self.has_serial_no and not self.has_batch_no:
@@ -1642,118 +1485,6 @@ class SerialandBatchBundle(Document):
 					& (batch_table.reference_name == self.voucher_no)
 				)
 			).run()
-
-	def throw_negative_batch(self, batch_no, available_qty, precision, posting_datetime=None):
-		from erpnext.stock.stock_ledger import NegativeStockError
-
-		if allow_negative_stock_for_batch(batch_no):
-			return
-
-		date_msg = ""
-		if posting_datetime:
-			date_msg = " " + _("as of {0}").format(format_datetime(posting_datetime))
-
-		msg = _(
-			"The Batch {0} of item {1} has negative stock in the warehouse {2}{3}. "
-			"Please add a stock quantity of {4} to proceed with this entry. "
-			"If it is not possible to make an adjustment entry, please enable 'Allow Negative Stock for Batch' in the batch {0} or in the Stock Settings to proceed. "
-			"However, enabling this setting may lead to negative stock in the system. "
-			"So please ensure the stock levels are adjusted as soon as possible to maintain the correct valuation rate."
-		).format(
-			bold(batch_no),
-			bold(self.item_code),
-			bold(self.warehouse),
-			date_msg,
-			bold(abs(flt(available_qty, precision))),
-		)
-
-		frappe.throw(
-			msg,
-			title=_("Negative Stock Error"),
-			exc=NegativeStockError,
-		)
-
-	def get_batchwise_available_qty(self):
-		batchwise_entries = self.get_available_qty_from_sabb()
-		batchwise_entries.extend(self.get_available_qty_from_stock_ledger())
-
-		available_qty = frappe._dict({})
-		batchwise_entries = sorted(
-			batchwise_entries,
-			key=lambda x: (get_datetime(x.get("posting_datetime")), get_datetime(x.get("creation"))),
-		)
-
-		precision = frappe.get_precision("Serial and Batch Entry", "qty")
-		for row in batchwise_entries:
-			if row.batch_no in available_qty:
-				available_qty[row.batch_no] += flt(row.qty)
-			else:
-				available_qty[row.batch_no] = flt(row.qty)
-
-			if flt(available_qty[row.batch_no], precision) < 0:
-				self.throw_negative_batch(
-					row.batch_no, available_qty[row.batch_no], precision, row.posting_datetime
-				)
-
-		return available_qty
-
-	def get_available_qty_from_stock_ledger(self):
-		batches = [d.batch_no for d in self.entries if d.batch_no]
-
-		sle = frappe.qb.DocType("Stock Ledger Entry")
-
-		query = (
-			frappe.qb.from_(sle)
-			.select(
-				sle.batch_no,
-				sle.actual_qty.as_("qty"),
-				sle.posting_datetime,
-				sle.creation,
-			)
-			.where(
-				(sle.item_code == self.item_code)
-				& (sle.warehouse == self.warehouse)
-				& (sle.is_cancelled == 0)
-				& (sle.batch_no.isin(batches))
-				& (sle.docstatus == 1)
-				& (sle.serial_and_batch_bundle.isnull())
-				& (sle.batch_no.isnotnull())
-			)
-			.for_update()
-		)
-
-		return query.run(as_dict=True)
-
-	def get_available_qty_from_sabb(self):
-		batches = [d.batch_no for d in self.entries if d.batch_no]
-
-		sle = frappe.qb.DocType("Stock Ledger Entry")
-		child = frappe.qb.DocType("Serial and Batch Entry")
-
-		query = (
-			frappe.qb.from_(child)
-			.inner_join(sle)
-			.on(child.parent == sle.serial_and_batch_bundle)
-			.select(
-				child.batch_no,
-				child.qty,
-				child.posting_datetime,
-				child.creation,
-			)
-			.where(
-				(child.item_code == self.item_code)
-				& (sle.is_cancelled == 0)
-				& (child.warehouse == self.warehouse)
-				& (child.is_cancelled == 0)
-				& (child.batch_no.isin(batches))
-				& (child.docstatus == 1)
-				& (child.type_of_transaction.isin(["Inward", "Outward"]))
-			)
-			.for_update()
-		)
-		query = query.where(child.voucher_type != "Pick List")
-
-		return query.run(as_dict=True)
 
 	def validate_voucher_no_docstatus(self):
 		if self.is_cancelled:

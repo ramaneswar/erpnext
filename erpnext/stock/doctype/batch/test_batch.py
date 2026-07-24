@@ -12,9 +12,6 @@ from erpnext.accounts.doctype.purchase_invoice.test_purchase_invoice import make
 from erpnext.stock.doctype.batch.batch import get_batch_qty
 from erpnext.stock.doctype.item.test_item import make_item
 from erpnext.stock.doctype.purchase_receipt.test_purchase_receipt import make_purchase_receipt
-from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import (
-	BatchNegativeStockError,
-)
 from erpnext.stock.doctype.serial_and_batch_bundle.test_serial_and_batch_bundle import (
 	get_batch_from_bundle,
 )
@@ -278,25 +275,26 @@ class TestBatch(ERPNextTestSuite):
 		)
 
 	def test_batch_negative_stock_error(self):
-		"""Test automatic batch selection for outgoing items"""
+		"""Negative-stock enforcement now happens on Stock Location Ledger submit, not at
+		bundle-creation time - so this needs an actual Delivery Note submit to trigger it."""
+		from erpnext.stock.doctype.delivery_note.test_delivery_note import create_delivery_note
+		from erpnext.stock.stock_ledger import NegativeStockError
+
 		receipt = self.test_purchase_receipt(100)
 
 		receipt.load_from_db()
 		batch_no = get_batch_from_bundle(receipt.items[0].serial_and_batch_bundle)
-		sn_doc = SerialBatchCreation(
-			{
-				"item_code": "ITEM-BATCH-1",
-				"warehouse": receipt.items[0].warehouse,
-				"voucher_type": "Delivery Note",
-				"qty": 5000,
-				"avg_rate": 10,
-				"batches": frappe._dict({batch_no: 5000}),
-				"type_of_transaction": "Outward",
-				"company": receipt.company,
-			}
+
+		dn = create_delivery_note(
+			item_code="ITEM-BATCH-1",
+			qty=5000,
+			rate=10,
+			warehouse=receipt.items[0].warehouse,
+			batch_no=batch_no,
+			do_not_submit=True,
 		)
 
-		self.assertRaises(BatchNegativeStockError, sn_doc.make_serial_and_batch_bundle)
+		self.assertRaises(NegativeStockError, dn.submit)
 
 	def test_stock_entry_outgoing(self):
 		"""Test automatic batch selection for outgoing stock entry"""
