@@ -945,6 +945,12 @@ class SerialandBatchBundle(Document):
 			self.throw_error_message(f"The {self.voucher_type} # {self.voucher_no} should be submit first.")
 
 	def check_future_entries_exists(self, is_cancelled=False):
+		"""Blocks a backdated submit/cancel when a later Stock Reconciliation (or, for
+		serial/batch items, any later movement) exists for the same item - a Stock
+		Reconciliation freezes qty as of its own posting_datetime, so an earlier change
+		would retroactively invalidate the snapshot it took. Reads Stock Location Ledger
+		directly instead of joining Serial and Batch Bundle/Entry, since a growing share of
+		transactions never create a bundle row at all and would otherwise be invisible here."""
 		if self.flags and self.flags.via_landed_cost_voucher:
 			return
 
@@ -966,47 +972,49 @@ class SerialandBatchBundle(Document):
 		if self.has_batch_no and not self.has_serial_no and not batches:
 			return
 
-		parent = frappe.qb.DocType("Serial and Batch Bundle")
-		child = frappe.qb.DocType("Serial and Batch Entry")
-
-		timestamp_condition = parent.posting_datetime > self.posting_datetime
+		table = frappe.qb.DocType("Stock Location Ledger")
 
 		future_entries = (
-			frappe.qb.from_(parent)
-			.inner_join(child)
-			.on(parent.name == child.parent)
+			frappe.qb.from_(table)
 			.select(
-				child.serial_no,
-				child.batch_no,
-				parent.voucher_type,
-				parent.voucher_no,
+				table.serial_no,
+				table.batch_no,
+				table.voucher_type,
+				table.voucher_no,
 			)
 			.distinct()
 			.where(
-				(child.parent != self.name)
-				& (parent.item_code == self.item_code)
-				& (parent.docstatus == 1)
-				& (parent.is_cancelled == 0)
-				& (parent.type_of_transaction.isin(["Inward", "Outward"]))
+				(table.item_code == self.item_code)
+				& (table.docstatus == 1)
+				& (table.is_cancelled == 0)
+				& (table.type_of_transaction.isin(["Inward", "Outward"]))
+				& (table.posting_datetime > self.posting_datetime)
 			)
-			.where(timestamp_condition)
 		)
 
+		# Exclude this same row's own entries - voucher_detail_no scopes to "this item on this
+		# voucher" (a voucher can have several items, each with its own composition), matching
+		# what child.parent != self.name excluded when bundles were the source of truth.
+		if self.voucher_detail_no:
+			future_entries = future_entries.where(table.voucher_detail_no != self.voucher_detail_no)
+		elif self.voucher_no:
+			future_entries = future_entries.where(table.voucher_no != self.voucher_no)
+
 		if self.has_batch_no and not self.has_serial_no:
-			future_entries = future_entries.where(parent.voucher_type == "Stock Reconciliation")
+			future_entries = future_entries.where(table.voucher_type == "Stock Reconciliation")
 
 		if serial_nos:
 			future_entries = future_entries.where(
-				(child.serial_no.isin(serial_nos))
-				| ((parent.warehouse == self.warehouse) & (parent.voucher_type == "Stock Reconciliation"))
+				(table.serial_no.isin(serial_nos))
+				| ((table.warehouse == self.warehouse) & (table.voucher_type == "Stock Reconciliation"))
 			)
 		elif self.has_serial_no:
 			future_entries = future_entries.where(
-				(parent.warehouse == self.warehouse) & (parent.voucher_type == "Stock Reconciliation")
+				(table.warehouse == self.warehouse) & (table.voucher_type == "Stock Reconciliation")
 			)
 		elif batches:
 			future_entries = future_entries.where(
-				(child.batch_no.isin(batches)) & (parent.warehouse == self.warehouse)
+				(table.batch_no.isin(batches)) & (table.warehouse == self.warehouse)
 			)
 
 		future_entries = future_entries.run(as_dict=True)
