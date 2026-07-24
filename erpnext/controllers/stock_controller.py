@@ -250,15 +250,6 @@ class StockController(AccountsController):
 
 		return SerialBatchBundleService(self).set_serial_and_batch_bundle(table_name, ignore_validate)
 
-	def make_package_for_transfer(
-		self, serial_and_batch_bundle, warehouse, type_of_transaction=None, do_not_submit=None, qty=0
-	):
-		from erpnext.stock.services.serial_batch_bundle_service import SerialBatchBundleService
-
-		return SerialBatchBundleService(self).make_package_for_transfer(
-			serial_and_batch_bundle, warehouse, type_of_transaction, do_not_submit, qty
-		)
-
 	def get_sl_entries(self, d, args):
 		from erpnext.stock.services.stock_ledger_service import StockLedgerService
 
@@ -859,60 +850,6 @@ def create_item_wise_repost_entries(
 		repost_entries.append(repost_entry)
 
 	return repost_entries
-
-
-def make_bundle_for_material_transfer(**kwargs):
-	if isinstance(kwargs, dict):
-		kwargs = frappe._dict(kwargs)
-
-	bundle_doc = frappe.get_doc("Serial and Batch Bundle", kwargs.serial_and_batch_bundle)
-
-	if not kwargs.type_of_transaction:
-		kwargs.type_of_transaction = "Inward"
-
-	bundle_doc = frappe.copy_doc(bundle_doc)
-	bundle_doc.docstatus = 0
-	bundle_doc.warehouse = kwargs.warehouse
-	bundle_doc.type_of_transaction = kwargs.type_of_transaction
-	bundle_doc.voucher_type = kwargs.voucher_type
-	bundle_doc.voucher_no = "" if kwargs.is_new or kwargs.docstatus == 2 else kwargs.voucher_no
-	bundle_doc.is_cancelled = 0
-
-	qty = 0
-	if (
-		len(bundle_doc.entries) == 1
-		and flt(kwargs.qty) < flt(bundle_doc.total_qty)
-		and not bundle_doc.has_serial_no
-	):
-		qty = kwargs.qty
-
-	for row in bundle_doc.entries:
-		row.is_outward = 0
-		row.qty = abs(qty or row.qty)
-		row.stock_value_difference = abs(row.stock_value_difference)
-		if kwargs.type_of_transaction == "Outward":
-			row.qty *= -1
-			row.stock_value_difference *= row.stock_value_difference
-			row.is_outward = 1
-
-		row.warehouse = kwargs.warehouse
-		row.posting_datetime = bundle_doc.posting_datetime
-		row.voucher_type = bundle_doc.voucher_type
-		row.voucher_no = bundle_doc.voucher_no
-		row.voucher_detail_no = bundle_doc.voucher_detail_no
-		row.type_of_transaction = bundle_doc.type_of_transaction
-		row.item_code = bundle_doc.item_code
-
-	bundle_doc.set_incoming_rate()
-	bundle_doc.calculate_qty_and_amount()
-	bundle_doc.flags.ignore_permissions = True
-	bundle_doc.flags.ignore_validate = True
-	if kwargs.do_not_submit:
-		bundle_doc.save(ignore_permissions=True)
-	else:
-		bundle_doc.submit()
-
-	return bundle_doc.name
 
 
 def get_item_wise_inventory_account_map(rows, company):

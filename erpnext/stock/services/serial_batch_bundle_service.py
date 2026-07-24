@@ -555,23 +555,6 @@ class SerialBatchBundleService:
 						self.doc, row, qty_field=QTY_FIELD[field]
 					)
 
-	def make_package_for_transfer(
-		self, serial_and_batch_bundle, warehouse, type_of_transaction=None, do_not_submit=None, qty=0
-	):
-		from erpnext.controllers.stock_controller import make_bundle_for_material_transfer
-
-		return make_bundle_for_material_transfer(
-			is_new=self.doc.is_new(),
-			docstatus=self.doc.docstatus,
-			voucher_type=self.doc.doctype,
-			voucher_no=self.doc.name,
-			serial_and_batch_bundle=serial_and_batch_bundle,
-			warehouse=warehouse,
-			type_of_transaction=type_of_transaction,
-			do_not_submit=do_not_submit,
-			qty=qty,
-		)
-
 	def validate_reserved_batches(self):
 		if not frappe.db.get_single_value("Stock Settings", "enable_stock_reservation"):
 			return

@@ -103,33 +103,14 @@ class SerialBatchBundle:
 			return True
 
 	def make_serial_batch_no_bundle_for_material_transfer(self):
-		from erpnext.controllers.stock_controller import make_bundle_for_material_transfer
-
-		bundle = frappe.db.get_value(
-			"Stock Entry Detail", self.sle.voucher_detail_no, "serial_and_batch_bundle"
+		# The source leg's entries are SLL-native - the target leg shares the same
+		# voucher_detail_no but a different warehouse and needs its own copy of the same
+		# composition, qty sign flipped.
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			duplicate_location_entries_for_transfer,
 		)
 
-		if bundle:
-			new_bundle_id = make_bundle_for_material_transfer(
-				is_new=False,
-				docstatus=1,
-				voucher_type=self.sle.voucher_type,
-				voucher_no=self.sle.voucher_no,
-				serial_and_batch_bundle=bundle,
-				warehouse=self.sle.warehouse,
-				type_of_transaction="Inward" if self.sle.actual_qty > 0 else "Outward",
-				do_not_submit=0,
-			)
-			self.sle.db_set({"serial_and_batch_bundle": new_bundle_id})
-		else:
-			# The source leg's entries were created SLL-native (no bundle field to duplicate
-			# from) - the target leg shares the same voucher_detail_no but a different warehouse
-			# and needs its own copy of the same composition, qty sign flipped.
-			from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
-				duplicate_location_entries_for_transfer,
-			)
-
-			duplicate_location_entries_for_transfer(self.sle)
+		duplicate_location_entries_for_transfer(self.sle)
 
 	def make_serial_batch_no_bundle(self):
 		self.validate_item()

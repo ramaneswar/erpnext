@@ -181,18 +181,17 @@ def get_columns(filters, data):
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
 def get_voucher_type(doctype: Any, txt: str, searchfield: Any, start: int, page_len: int, filters: dict):
-	child_doctypes = frappe.get_all(
-		"DocField",
-		filters={"fieldname": "serial_and_batch_bundle"},
-		fields=["parent"],
+	query_filters = {}
+	if txt:
+		query_filters["voucher_type"] = ["like", f"%{txt}%"]
+
+	return frappe.get_all(
+		"Stock Location Ledger",
+		filters=query_filters,
+		fields=["voucher_type"],
+		as_list=True,
 		distinct=True,
 	)
-
-	query_filters = {"options": ["in", [d.parent for d in child_doctypes]]}
-	if txt:
-		query_filters["parent"] = ["like", f"%{txt}%"]
-
-	return frappe.get_all("DocField", filters=query_filters, fields=["parent"], as_list=True, distinct=True)
 
 
 @frappe.whitelist()

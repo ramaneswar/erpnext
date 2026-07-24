@@ -365,10 +365,7 @@ class SubcontractingReceipt(SubcontractingController):
 			== "BOM"
 			and self.supplied_items
 		):
-			if not any(
-				item.serial_and_batch_bundle or item.batch_no or item.serial_no
-				for item in self.supplied_items
-			):
+			if not any(item.batch_no or item.serial_no for item in self.supplied_items):
 				self.supplied_items = []
 			else:
 				self.update_rate_for_supplied_items()

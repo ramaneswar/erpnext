@@ -7,6 +7,7 @@ import frappe
 from frappe import _
 from frappe.desk.form.load import get_attachments
 from frappe.model.document import Document
+from frappe.query_builder import Case
 from frappe.utils import add_days, get_date_str, get_link_to_form, nowtime, parse_json
 from frappe.utils.background_jobs import enqueue
 
@@ -327,13 +328,24 @@ class StockClosing:
 					query = query.where(table[key] == value)
 
 		if doctype == "Stock Ledger Entry":
-			sabb_table = frappe.qb.DocType("Serial and Batch Entry")
-			query = query.left_join(sabb_table).on(
-				(sabb_table.parent == table.serial_and_batch_bundle) & (table.has_batch_no == 1)
+			# A single SLE can aggregate several batches moved in one transaction (its own
+			# batch_no field only holds one); join Stock Location Ledger to split it back out
+			# per batch. Match is_outward to the SLE's own direction so a Stock Reconciliation's
+			# reversal leg and new-state leg (same voucher tuple, opposite directions) don't both
+			# fan out against this one SLE row.
+			sll_table = frappe.qb.DocType("Stock Location Ledger")
+			query = query.left_join(sll_table).on(
+				(sll_table.voucher_type == table.voucher_type)
+				& (sll_table.voucher_no == table.voucher_no)
+				& (sll_table.item_code == table.item_code)
+				& (sll_table.warehouse == table.warehouse)
+				& (sll_table.docstatus == 1)
+				& (sll_table.is_outward == Case().when(table.actual_qty < 0, 1).else_(0))
+				& (table.has_batch_no == 1)
 			)
-			query = query.select(sabb_table.batch_no.as_("sabb_batch_no"))
-			query = query.select(sabb_table.qty.as_("sabb_qty"))
-			query = query.select(sabb_table.stock_value_difference.as_("sabb_stock_value_difference"))
+			query = query.select(sll_table.batch_no.as_("sabb_batch_no"))
+			query = query.select(sll_table.qty.as_("sabb_qty"))
+			query = query.select(sll_table.stock_value_difference.as_("sabb_stock_value_difference"))
 
 		return query.run(as_dict=True)
 

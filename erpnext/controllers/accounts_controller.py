@@ -139,17 +139,6 @@ class AccountsController(TransactionBase):
 
 		process_item_wise_tax_details(self)
 
-	def remove_bundle_for_non_stock_invoices(self):
-		has_sabb = False
-		if self.doctype in ("Sales Invoice", "Purchase Invoice") and not self.update_stock:
-			for item in self.get("items"):
-				if item.serial_and_batch_bundle:
-					item.serial_and_batch_bundle = None
-					has_sabb = True
-
-		if has_sabb:
-			self.remove_serial_and_batch_bundle()
-
 	def ensure_supplier_is_not_blocked(self):
 		is_supplier_payment = self.doctype == "Payment Entry" and self.party_type == "Supplier"
 		is_buying_invoice = self.doctype in ["Purchase Invoice", "Purchase Order"]
@@ -223,9 +212,6 @@ class AccountsController(TransactionBase):
 
 		if self.get("_action") and self._action != "update_after_submit":
 			self.set_missing_values(for_validate=True)
-
-		if self.get("_action") == "submit":
-			self.remove_bundle_for_non_stock_invoices()
 
 		self.ensure_supplier_is_not_blocked()
 
