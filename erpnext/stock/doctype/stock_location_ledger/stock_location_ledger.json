@@ -15,7 +15,6 @@
   "qty",
   "qty_after_transaction",
   "stock_value",
-  "delivered_qty",
   "section_break_6",
   "incoming_rate",
   "column_break_8",
@@ -140,17 +139,6 @@
    "read_only": 1
   },
   {
-   "default": "0",
-   "fieldname": "delivered_qty",
-   "fieldtype": "Float",
-   "label": "Delivered Qty",
-   "no_copy": 1,
-   "non_negative": 1,
-   "print_hide": 1,
-   "read_only": 1,
-   "report_hide": 1
-  },
-  {
    "fieldname": "section_break_gmim",
    "fieldtype": "Section Break"
   },
@@ -227,7 +215,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-07-24 09:00:00.000000",
+ "modified": "2026-07-24 09:30:00.000000",
  "modified_by": "Administrator",
  "module": "Stock",
  "name": "Stock Location Ledger",
