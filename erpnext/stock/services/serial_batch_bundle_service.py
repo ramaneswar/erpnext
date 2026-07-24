@@ -21,10 +21,7 @@ from erpnext.controllers.sales_and_purchase_return import (
 	make_serial_batch_bundle_for_return,
 )
 from erpnext.stock.doctype.batch.batch import get_batch_qty
-from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import (
-	combine_datetime,
-	get_type_of_transaction,
-)
+from erpnext.stock.serial_batch_bundle import combine_datetime, get_type_of_transaction
 
 
 class SerialBatchBundleService:

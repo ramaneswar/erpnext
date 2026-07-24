@@ -9,15 +9,14 @@ from frappe.utils import flt, nowtime, today
 from erpnext.stock.doctype.item.test_item import make_item
 from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import (
 	add_serial_batch_ledgers,
-	combine_datetime,
 	get_available_batches_qty,
 	get_qty_based_available_batches,
-	get_type_of_transaction,
 	make_batch_nos,
 	make_serial_nos,
 	parse_serial_nos,
 )
 from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
+from erpnext.stock.serial_batch_bundle import combine_datetime, get_type_of_transaction
 from erpnext.tests.utils import ERPNextTestSuite
 
 

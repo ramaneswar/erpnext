@@ -1086,10 +1086,7 @@ def validate_no_negative_balance(keys, allow_negative_stock=False):
 	if allow_negative_stock or not keys:
 		return
 
-	from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import (
-		allow_negative_stock_for_batch,
-		get_serial_no_reservation,
-	)
+	from erpnext.stock.serial_batch_bundle import allow_negative_stock_for_batch, get_serial_no_reservation
 	from erpnext.stock.stock_ledger import NegativeStockError, is_negative_stock_allowed
 
 	table = frappe.qb.DocType("Stock Location Ledger")
