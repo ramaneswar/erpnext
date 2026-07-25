@@ -536,7 +536,6 @@ class DeliveryNote(SellingController):
 			"GL Entry",
 			"Stock Ledger Entry",
 			"Repost Item Valuation",
-			"Serial and Batch Bundle",
 		)
 
 		self.delete_auto_created_batches()

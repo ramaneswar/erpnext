@@ -57,9 +57,6 @@
   "auto_bundle_section",
   "auto_create_serial_and_batch_bundle_for_outward",
   "do_not_update_serial_batch_on_creation_of_auto_bundle",
-  "set_serial_and_batch_bundle_naming_based_on_naming_series",
-  "naming_series_preview",
-  "configure_series",
   "column_break_pjkx",
   "stock_reservation_tab",
   "enable_stock_reservation",
@@ -469,12 +466,6 @@
    "label": "Auto reserve stock"
   },
   {
-   "default": "0",
-   "fieldname": "set_serial_and_batch_bundle_naming_based_on_naming_series",
-   "fieldtype": "Check",
-   "label": "Set Serial and Batch Bundle Naming Based on Naming Series"
-  },
-  {
    "depends_on": "enable_serial_and_batch_no_for_item",
    "fieldname": "section_break_gnhq",
    "fieldtype": "Section Break",
@@ -576,20 +567,6 @@
    "label": "Serial and Batch Bundle"
   },
   {
-   "fieldname": "naming_series_preview",
-   "fieldtype": "Small Text",
-   "hidden": 1,
-   "is_virtual": 1,
-   "label": "Naming Series options",
-   "read_only": 1
-  },
-  {
-   "fieldname": "configure_series",
-   "fieldtype": "Button",
-   "hidden": 1,
-   "label": "Configure Series"
-  },
-  {
    "fieldname": "column_break_pjkx",
    "fieldtype": "Column Break"
   },
@@ -611,7 +588,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-07-16 18:00:00.000000",
+ "modified": "2026-07-26 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Stock",
  "name": "Stock Settings",

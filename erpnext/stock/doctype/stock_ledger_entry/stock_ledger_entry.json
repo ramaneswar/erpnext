@@ -14,6 +14,7 @@
   "posting_time",
   "posting_datetime",
   "is_adjustment_entry",
+  "auto_created_serial_batch",
   "column_break_6",
   "voucher_type",
   "voucher_no",
@@ -334,6 +335,12 @@
    "label": "Is Adjustment Entry"
   },
   {
+   "default": "0",
+   "fieldname": "auto_created_serial_batch",
+   "fieldtype": "Check",
+   "label": "Auto Created Serial / Batch Entries"
+  },
+  {
    "fieldname": "posting_datetime",
    "fieldtype": "Datetime",
    "label": "Posting Datetime"
@@ -347,7 +354,7 @@
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-07-23 12:00:00.000000",
+ "modified": "2026-07-26 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Stock",
  "name": "Stock Ledger Entry",

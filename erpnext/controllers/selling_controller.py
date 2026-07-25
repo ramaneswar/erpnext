@@ -72,9 +72,6 @@ class SellingController(StockController):
 		self.validate_target_warehouse()
 		self.validate_auto_repeat_subscription_dates()
 		self.validate_sample_retention_warehouse()
-		for table_field in ["items", "packed_items"]:
-			if self.get(table_field):
-				self.set_serial_and_batch_bundle(table_field)
 
 	def validate_standalone_serial_nos_customer(self):
 		if not self.is_return or self.return_against:

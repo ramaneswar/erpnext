@@ -256,8 +256,7 @@ def get_batch_qty(
 	:param item_code: Optional - give qty for this item
 	:param for_stock_levels: True consider expired batches"""
 
-	from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import get_auto_batch_nos
-	from erpnext.stock.serial_batch_bundle import combine_datetime
+	from erpnext.stock.serial_batch_bundle import combine_datetime, get_auto_batch_nos
 
 	batchwise_qty = defaultdict(float)
 	kwargs = frappe._dict(
@@ -387,8 +386,7 @@ def get_pos_reserved_batch_qty(filters: dict | str):
 
 
 def get_available_batches(kwargs):
-	from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import get_auto_batch_nos
-	from erpnext.stock.serial_batch_bundle import combine_datetime
+	from erpnext.stock.serial_batch_bundle import combine_datetime, get_auto_batch_nos
 
 	if kwargs.get("posting_date"):
 		kwargs["posting_datetime"] = combine_datetime(kwargs.get("posting_date"), kwargs.get("posting_time"))
@@ -407,14 +405,3 @@ def get_available_batches(kwargs):
 			batchwise_qty[key] += batch.get("qty")
 
 	return batchwise_qty
-
-
-def get_batch_no(bundle_id):
-	from erpnext.stock.serial_batch_bundle import get_batch_nos
-
-	batches = defaultdict(float)
-
-	for batch_id, d in get_batch_nos(bundle_id).items():
-		batches[batch_id] += abs(d.get("qty"))
-
-	return batches

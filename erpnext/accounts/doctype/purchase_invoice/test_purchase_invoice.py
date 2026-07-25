@@ -30,12 +30,13 @@ from erpnext.stock.doctype.purchase_receipt.test_purchase_receipt import (
 	get_taxes,
 	make_purchase_receipt,
 )
-from erpnext.stock.doctype.serial_and_batch_bundle.test_serial_and_batch_bundle import (
-	get_batch_from_bundle,
-	get_serial_nos_from_bundle,
-	make_serial_batch_bundle,
-)
 from erpnext.stock.doctype.stock_entry.test_stock_entry import get_qty_after_transaction
+from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+	get_batches_for_voucher,
+	get_serial_nos_for_voucher,
+	has_bundled_entries,
+)
+from erpnext.stock.tests.serial_batch_bundle_test_utils import make_serial_batch_bundle
 from erpnext.stock.tests.test_utils import StockTestMixin
 from erpnext.tests.utils import ERPNextTestSuite
 
@@ -1063,10 +1064,16 @@ class TestPurchaseInvoice(ERPNextTestSuite, StockTestMixin):
 		)
 		pi.load_from_db()
 
-		serial_no = get_serial_nos_from_bundle(pi.get("items")[0].serial_and_batch_bundle)[0]
-		rejected_serial_no = get_serial_nos_from_bundle(pi.get("items")[0].rejected_serial_and_batch_bundle)[
-			0
-		]
+		serial_no = sorted(
+			get_serial_nos_for_voucher(
+				"Purchase Invoice", pi.name, pi.get("items")[0].name, pi.get("items")[0].warehouse
+			)
+		)[0]
+		rejected_serial_no = sorted(
+			get_serial_nos_for_voucher(
+				"Purchase Invoice", pi.name, pi.get("items")[0].name, pi.get("items")[0].rejected_warehouse
+			)
+		)[0]
 
 		self.assertEqual(
 			frappe.db.get_value("Serial No", serial_no, "warehouse"),
@@ -2189,7 +2196,12 @@ class TestPurchaseInvoice(ERPNextTestSuite, StockTestMixin):
 		)
 
 		pi.load_from_db()
-		batch_no = get_batch_from_bundle(pi.items[0].serial_and_batch_bundle)
+		batch_no = next(
+			iter(
+				get_batches_for_voucher("Purchase Invoice", pi.name, pi.items[0].name, pi.items[0].warehouse)
+			),
+			None,
+		)
 		self.assertTrue(batch_no)
 
 		frappe.db.set_value("Batch", batch_no, "expiry_date", add_days(nowdate(), -1))
@@ -2577,8 +2589,8 @@ class TestPurchaseInvoice(ERPNextTestSuite, StockTestMixin):
 		pi.reload()
 
 		for row in pi.items:
-			self.assertTrue(row.serial_and_batch_bundle)
-			self.assertTrue(row.rejected_serial_and_batch_bundle)
+			self.assertTrue(has_bundled_entries(pi.doctype, pi.name, row.name, row.warehouse))
+			self.assertTrue(has_bundled_entries(pi.doctype, pi.name, row.name, row.rejected_warehouse))
 
 			if row.item_code == batch_item:
 				self.assertEqual(row.batch_no, batch_no)

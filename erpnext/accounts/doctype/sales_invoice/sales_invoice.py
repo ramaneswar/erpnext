@@ -573,7 +573,6 @@ class SalesInvoice(SellingController):
 			"Unreconcile Payment",
 			"Unreconcile Payment Entries",
 			"Payment Ledger Entry",
-			"Serial and Batch Bundle",
 			"Tax Withholding Entry",
 		)
 

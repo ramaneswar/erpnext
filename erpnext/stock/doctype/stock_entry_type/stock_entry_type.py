@@ -207,22 +207,31 @@ class ManufactureEntry:
 	def get_stock_entry_data(self):
 		stock_entry = frappe.qb.DocType("Stock Entry")
 		stock_entry_detail = frappe.qb.DocType("Stock Entry Detail")
+		sll = frappe.qb.DocType("Stock Location Ledger")
 
 		return (
 			frappe.qb.from_(stock_entry)
 			.inner_join(stock_entry_detail)
 			.on(stock_entry.name == stock_entry_detail.parent)
+			.inner_join(sll)
+			.on(
+				(sll.voucher_type == "Stock Entry")
+				& (sll.voucher_no == stock_entry.name)
+				& (sll.voucher_detail_no == stock_entry_detail.name)
+			)
 			.select(
 				stock_entry_detail.item_code,
-				stock_entry_detail.qty,
-				stock_entry_detail.serial_and_batch_bundle,
+				sll.serial_no,
+				sll.batch_no,
+				sll.qty,
+				sll.warehouse,
 				stock_entry_detail.s_warehouse,
 				stock_entry_detail.t_warehouse,
 				stock_entry.purpose,
 			)
 			.where(
 				(stock_entry.job_card == self.job_card)
-				& (stock_entry_detail.serial_and_batch_bundle.isnotnull())
+				& (sll.docstatus == 1)
 				& (stock_entry.docstatus == 1)
 				& (stock_entry.purpose.isin(["Material Transfer for Manufacture", "Manufacture"]))
 			)
@@ -238,6 +247,9 @@ class ManufactureEntry:
 			warehouse = (
 				row.t_warehouse if row.purpose == "Material Transfer for Manufacture" else row.s_warehouse
 			)
+			if not warehouse or row.warehouse != warehouse:
+				continue
+
 			key = (row.item_code, warehouse)
 			if key not in available_serial_batches:
 				available_serial_batches[key] = frappe._dict(
@@ -249,21 +261,13 @@ class ManufactureEntry:
 
 			_avl_dict = available_serial_batches[key]
 
-			sabb_data = frappe.get_all(
-				"Serial and Batch Entry",
-				filters={"parent": row.serial_and_batch_bundle},
-				fields=["serial_no", "batch_no", "qty"],
-			)
-			for entry in sabb_data:
-				if entry.serial_no:
-					if entry.qty > 0:
-						_avl_dict.serial_nos.append(entry.serial_no)
-					else:
-						_avl_dict.serial_nos.remove(entry.serial_no)
-				if entry.batch_no:
-					_avl_dict.batches[entry.batch_no] += flt(entry.qty) * (
-						-1 if row.purpose == "Material Transfer for Manufacture" else 1
-					)
+			if row.serial_no:
+				if row.qty > 0:
+					_avl_dict.serial_nos.append(row.serial_no)
+				elif row.serial_no in _avl_dict.serial_nos:
+					_avl_dict.serial_nos.remove(row.serial_no)
+			if row.batch_no:
+				_avl_dict.batches[row.batch_no] += flt(row.qty)
 
 		return available_serial_batches
 

@@ -98,10 +98,6 @@ class AssetCapitalization(StockController):
 		self.calculate_totals()
 		self.set_title()
 
-	def on_update(self):
-		if self.stock_items:
-			self.set_serial_and_batch_bundle(table_name="stock_items")
-
 	def before_submit(self):
 		self.validate_source_mandatory()
 		# self.create_target_asset()
@@ -118,7 +114,6 @@ class AssetCapitalization(StockController):
 			"GL Entry",
 			"Stock Ledger Entry",
 			"Repost Item Valuation",
-			"Serial and Batch Bundle",
 			"Asset",
 			"Asset Movement",
 		)

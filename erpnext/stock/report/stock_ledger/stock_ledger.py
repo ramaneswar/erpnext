@@ -77,10 +77,8 @@ def execute(filters=None):
 		item_detail = item_details[sle.item_code]
 
 		sle.update(item_detail)
-		bundle_info = None
-		if sle.serial_and_batch_bundle:
-			bundle_key = (sle.voucher_type, sle.voucher_no, sle.voucher_detail_no, sle.warehouse)
-			bundle_info = bundle_details.get(bundle_key)
+		bundle_key = (sle.voucher_type, sle.voucher_no, sle.voucher_detail_no, sle.warehouse)
+		bundle_info = bundle_details.get(bundle_key)
 		if bundle_info:
 			data.extend(get_segregated_bundle_entries(sle, bundle_info, batch_balance_dict, filters))
 			continue
@@ -233,7 +231,7 @@ def get_segregated_bundle_entries(sle, bundle_details, batch_balance_dict, filte
 
 
 def get_serial_batch_bundle_details(sl_entries, filters=None):
-	voucher_nos = [sle.voucher_no for sle in sl_entries if sle.serial_and_batch_bundle]
+	voucher_nos = list({sle.voucher_no for sle in sl_entries})
 	if not voucher_nos:
 		return frappe._dict({})
 
@@ -418,14 +416,6 @@ def get_columns(filters):
 				"width": 100,
 			},
 			{
-				"label": _("Serial and Batch Bundle"),
-				"fieldname": "serial_and_batch_bundle",
-				"fieldtype": "Link",
-				"options": "Serial and Batch Bundle",
-				"width": 150,
-				"hidden": not filters.get("segregate_serial_batch_bundle"),
-			},
-			{
 				"label": _("Batch"),
 				"fieldname": "batch_no",
 				"fieldtype": "Link",
@@ -481,7 +471,6 @@ def get_stock_ledger_entries(filters, items):
 			sle.voucher_type,
 			sle.qty_after_transaction,
 			sle.stock_value_difference,
-			sle.serial_and_batch_bundle,
 			sle.voucher_no,
 			sle.voucher_detail_no,
 			sle.stock_value,

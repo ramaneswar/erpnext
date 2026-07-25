@@ -1,12 +1,12 @@
 # Copyright (c) 2015, Frappe Technologies Pvt. Ltd. and Contributors
 # License: GNU General Public License v3. See license.txt
 
-"""Serial & Batch Bundle handling for stock transactions.
+"""Serial / batch composition handling for stock transactions.
 
 Extracted from ``StockController``. Owns creation, validation and teardown of
-Serial and Batch Bundles for a stock voucher. The controller keeps thin
-delegators for methods reached from other doctypes / ``run_method``; internal
-helpers live here only.
+serial/batch Stock Location Ledger entries for a stock voucher. The controller
+keeps thin delegators for methods reached from other doctypes / ``run_method``;
+internal helpers live here only.
 """
 
 from collections import defaultdict
@@ -27,78 +27,6 @@ from erpnext.stock.serial_batch_bundle import combine_datetime, get_type_of_tran
 class SerialBatchBundleService:
 	def __init__(self, doc) -> None:
 		self.doc = doc
-
-	def validate_warehouse_of_sabb(self):
-		if self.doc.is_internal_transfer():
-			return
-
-		doc_before_save = self.doc.get_doc_before_save()
-
-		for row in self.doc.items:
-			if not row.get("serial_and_batch_bundle"):
-				continue
-
-			sabb_details = frappe.db.get_value(
-				"Serial and Batch Bundle",
-				row.serial_and_batch_bundle,
-				["type_of_transaction", "warehouse", "has_serial_no"],
-				as_dict=True,
-			)
-			if not sabb_details:
-				continue
-
-			if sabb_details.type_of_transaction != "Outward":
-				continue
-
-			warehouse = row.get("warehouse") or row.get("s_warehouse")
-			if sabb_details.warehouse != warehouse:
-				frappe.throw(
-					_(
-						"Row #{0}: Warehouse {1} does not match with the warehouse {2} in Serial and Batch Bundle {3}."
-					).format(row.idx, warehouse, sabb_details.warehouse, row.serial_and_batch_bundle)
-				)
-
-			if self.doc.doctype == "Stock Reconciliation":
-				continue
-
-			if sabb_details.has_serial_no and doc_before_save and doc_before_save.get("items"):
-				prev_row = doc_before_save.get("items", {"idx": row.idx})
-				if prev_row and prev_row[0].serial_and_batch_bundle != row.serial_and_batch_bundle:
-					sabb_doc = frappe.get_doc("Serial and Batch Bundle", row.serial_and_batch_bundle)
-					sabb_doc.validate_serial_no_status()
-
-	def validate_duplicate_serial_and_batch_bundle(self, table_name):
-		if not self.doc.get(table_name):
-			return
-
-		sbb_list = []
-		for item in self.doc.get(table_name):
-			if item.get("serial_and_batch_bundle"):
-				sbb_list.append(item.get("serial_and_batch_bundle"))
-
-			if item.get("rejected_serial_and_batch_bundle"):
-				sbb_list.append(item.get("rejected_serial_and_batch_bundle"))
-
-		if sbb_list:
-			SLE = frappe.qb.DocType("Stock Ledger Entry")
-			data = (
-				frappe.qb.from_(SLE)
-				.select(SLE.voucher_type, SLE.voucher_no, SLE.serial_and_batch_bundle)
-				.where(
-					(SLE.docstatus == 1)
-					& (SLE.serial_and_batch_bundle.notnull())
-					& (SLE.serial_and_batch_bundle.isin(sbb_list))
-				)
-				.limit(1)
-			).run(as_dict=True)
-
-			if data:
-				data = data[0]
-				frappe.throw(
-					_("Serial and Batch Bundle {0} is already used in {1} {2}.").format(
-						frappe.bold(data.serial_and_batch_bundle), data.voucher_type, data.voucher_no
-					)
-				)
 
 	def validate_serialized_batch(self):
 		from erpnext.exceptions import BatchExpiredError
@@ -278,9 +206,7 @@ class SerialBatchBundleService:
 			self.make_bundle_for_rejected_qty(table_name)
 
 	def make_bundle_for_rejected_qty(self, table_name=None):
-		field, reference_ids = self.get_reference_ids(
-			table_name, "rejected_qty", "rejected_serial_and_batch_bundle"
-		)
+		field, reference_ids = self.get_reference_ids(table_name, "rejected_qty")
 
 		if not reference_ids:
 			return
@@ -370,7 +296,7 @@ class SerialBatchBundleService:
 
 		return None
 
-	def get_reference_ids(self, table_name, qty_field=None, bundle_field=None) -> tuple[str, list[str]]:
+	def get_reference_ids(self, table_name, qty_field=None) -> tuple[str, list[str]]:
 		field = {
 			"Sales Invoice": "sales_invoice_item",
 			"Delivery Note": "dn_detail",
@@ -378,9 +304,6 @@ class SerialBatchBundleService:
 			"Purchase Invoice": "purchase_invoice_item",
 			"POS Invoice": "pos_invoice_item",
 		}.get(self.doc.doctype)
-
-		if not bundle_field:
-			bundle_field = "serial_and_batch_bundle"
 
 		if not qty_field:
 			qty_field = "qty"
@@ -400,14 +323,13 @@ class SerialBatchBundleService:
 					and (row.get("return_qty_from_rejected_warehouse") or row.get("rejected_warehouse"))
 				)
 				and not row.get("use_serial_batch_fields")
-				and not row.get(bundle_field)
 			):
 				reference_ids.append(row.get(field))
 
 			if table_name == "packed_items" and row.get("parent_detail_docname"):
 				parent_rows = self.doc.get("items", {"name": row.parent_detail_docname}) or []
 				for d in parent_rows:
-					if d.get(field) and not d.get(bundle_field):
+					if d.get(field):
 						reference_ids.append(d.get(field))
 
 		return field, reference_ids
@@ -454,7 +376,7 @@ class SerialBatchBundleService:
 			type_of_transaction = "Inward" if not self.doc.is_return else "Outward"
 			qty = flt(
 				row.get("rejected_qty") * row.get("conversion_factor", 1.0),
-				frappe.get_precision("Serial and Batch Entry", "qty"),
+				frappe.get_precision("Stock Location Ledger", "qty"),
 			)
 			warehouse = row.get("rejected_warehouse")
 
@@ -502,55 +424,8 @@ class SerialBatchBundleService:
 				continue
 
 			for row in self.doc.get(table_name):
-				update_values = {}
 				if row.get("batch_no"):
-					update_values["batch_no"] = None
-
-				if row.get("serial_and_batch_bundle"):
-					update_values["serial_and_batch_bundle"] = None
-					frappe.db.set_value(
-						"Serial and Batch Bundle", row.serial_and_batch_bundle, {"is_cancelled": 1}
-					)
-
-					frappe.db.set_value(
-						"Serial and Batch Entry", {"parent": row.serial_and_batch_bundle}, {"is_cancelled": 1}
-					)
-
-				if update_values:
-					row.db_set(update_values)
-
-				if table_name == "items" and row.get("rejected_serial_and_batch_bundle"):
-					frappe.db.set_value(
-						"Serial and Batch Bundle", row.rejected_serial_and_batch_bundle, {"is_cancelled": 1}
-					)
-
-					frappe.db.set_value(
-						"Serial and Batch Entry",
-						{"parent": row.rejected_serial_and_batch_bundle},
-						{"is_cancelled": 1},
-					)
-
-					row.db_set("rejected_serial_and_batch_bundle", None)
-
-				if row.get("current_serial_and_batch_bundle"):
-					row.db_set("current_serial_and_batch_bundle", None)
-
-	def set_serial_and_batch_bundle(self, table_name=None, ignore_validate=False):
-		if not table_name:
-			table_name = "items"
-
-		QTY_FIELD = {
-			"serial_and_batch_bundle": "qty",
-			"current_serial_and_batch_bundle": "current_qty",
-			"rejected_serial_and_batch_bundle": "rejected_qty",
-		}
-
-		for row in self.doc.get(table_name):
-			for field in QTY_FIELD.keys():
-				if row.get(field):
-					frappe.get_doc("Serial and Batch Bundle", row.get(field)).set_serial_and_batch_values(
-						self.doc, row, qty_field=QTY_FIELD[field]
-					)
+					row.db_set("batch_no", None)
 
 	def validate_reserved_batches(self):
 		if not frappe.db.get_single_value("Stock Settings", "enable_stock_reservation"):
@@ -598,7 +473,7 @@ class SerialBatchBundleService:
 			if outstanding > 0:
 				reservations[key].append(row)
 
-		precision = frappe.get_precision("Serial and Batch Entry", "qty")
+		precision = frappe.get_precision("Stock Location Ledger", "qty")
 		for (batch_no, warehouse), reserved_qty in outstanding_qty.items():
 			if flt(reserved_qty, precision) <= 0:
 				continue

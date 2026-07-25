@@ -67,7 +67,6 @@ class BuyingController(SubcontractingController):
 
 		if self.doctype in ("Purchase Receipt", "Purchase Invoice"):
 			self.update_valuation_rate()
-			self.set_serial_and_batch_bundle()
 
 	def onload(self):
 		super().onload()
@@ -196,7 +195,6 @@ class BuyingController(SubcontractingController):
 							"posting_date": self.get("posting_date"),
 							"posting_time": self.get("posting_time"),
 							"qty": row.qty,
-							"serial_and_batch_bundle": row.get("serial_and_batch_bundle"),
 							"company": self.company,
 							"voucher_type": self.doctype,
 							"voucher_no": self.name,

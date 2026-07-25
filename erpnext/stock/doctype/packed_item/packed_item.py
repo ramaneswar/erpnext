@@ -48,7 +48,6 @@ class PackedItem(Document):
 		rate: DF.Currency
 		requested_qty: DF.Float
 		reserve_stock: DF.Check
-		serial_and_batch_bundle: DF.Link | None
 		serial_no: DF.Text | None
 		target_warehouse: DF.Link | None
 		uom: DF.Link | None

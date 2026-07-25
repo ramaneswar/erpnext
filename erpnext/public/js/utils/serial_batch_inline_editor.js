@@ -267,9 +267,9 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 				voucher_detail_no: this.row.name,
 				warehouse: this.warehouse,
 			});
-			url = `/api/method/erpnext.stock.doctype.serial_and_batch_bundle.inline_editor.download_ledger_entries_csv?${params}`;
+			url = `/api/method/erpnext.stock.serial_batch_inline_editor.download_ledger_entries_csv?${params}`;
 		} else {
-			url = `/api/method/erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle.download_blank_csv_template?content=${encodeURIComponent(
+			url = `/api/method/erpnext.stock.serial_batch_bundle.download_blank_csv_template?content=${encodeURIComponent(
 				JSON.stringify(this.get_csv_columns())
 			)}`;
 		}
@@ -289,10 +289,10 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 	}
 
 	async import_csv_file(file_url) {
-		let data = await this.call(
-			"erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle.upload_csv_file",
-			{ item_code: this.row.item_code, file_path: file_url }
-		);
+		let data = await this.call("erpnext.stock.serial_batch_bundle.upload_csv_file", {
+			item_code: this.row.item_code,
+			file_path: file_url,
+		});
 
 		let entries = [];
 		if (data.serial_nos && data.serial_nos.length) {
@@ -602,19 +602,16 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 	}
 
 	async auto_fetch_entries(qty, based_on, warehouse) {
-		let data = await this.call(
-			"erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle.get_auto_data",
-			{
-				item_code: this.row.item_code,
-				warehouse: warehouse,
-				has_serial_no: this.item.has_serial_no,
-				has_batch_no: this.item.has_batch_no,
-				qty: qty,
-				based_on: based_on,
-				posting_date: this.frm.doc.posting_date,
-				posting_time: this.frm.doc.posting_time,
-			}
-		);
+		let data = await this.call("erpnext.stock.serial_batch_bundle.get_auto_data", {
+			item_code: this.row.item_code,
+			warehouse: warehouse,
+			has_serial_no: this.item.has_serial_no,
+			has_batch_no: this.item.has_batch_no,
+			qty: qty,
+			based_on: based_on,
+			posting_date: this.frm.doc.posting_date,
+			posting_time: this.frm.doc.posting_time,
+		});
 
 		if (!data || !data.length) {
 			frappe.msgprint(
@@ -838,17 +835,14 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 			this.last_entries = [];
 			this._totals_loaded = true;
 		} else if (!this._totals_loaded || this.start < this.server_total_count) {
-			let data = await this.call(
-				"erpnext.stock.doctype.serial_and_batch_bundle.inline_editor.get_ledger_entries",
-				{
-					voucher_type: this.frm.doc.doctype,
-					voucher_no: this.frm.doc.name,
-					voucher_detail_no: this.row.name,
-					warehouse: this.warehouse,
-					start: this.start,
-					page_length: this.page_length,
-				}
-			);
+			let data = await this.call("erpnext.stock.serial_batch_inline_editor.get_ledger_entries", {
+				voucher_type: this.frm.doc.doctype,
+				voucher_no: this.frm.doc.name,
+				voucher_detail_no: this.row.name,
+				warehouse: this.warehouse,
+				start: this.start,
+				page_length: this.page_length,
+			});
 			this.server_total_count = data.total_count;
 			this.server_total_qty = flt(data.total_qty);
 			this.last_entries = data.entries;
@@ -1146,16 +1140,13 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 			return;
 		}
 
-		let summary = await this.call(
-			"erpnext.stock.doctype.serial_and_batch_bundle.inline_editor.upsert_bundle_entries",
-			{
-				child_row: Object.assign({}, this.row, { is_rejected: this.is_rejected }),
-				doc: this.frm.doc,
-				entries: entries,
-				deleted: deleted,
-				replace: replace,
-			}
-		);
+		let summary = await this.call("erpnext.stock.serial_batch_inline_editor.upsert_bundle_entries", {
+			child_row: Object.assign({}, this.row, { is_rejected: this.is_rejected }),
+			doc: this.frm.doc,
+			entries: entries,
+			deleted: deleted,
+			replace: replace,
+		});
 
 		await frappe.model.set_value(this.cdt, this.cdn, this.qty_field, summary.total_qty);
 
@@ -1277,16 +1268,13 @@ erpnext.stock.flush_serial_batch_pending = async function (frm) {
 			})
 		);
 
-		let summary = await frappe.xcall(
-			"erpnext.stock.doctype.serial_and_batch_bundle.inline_editor.upsert_bundle_entries",
-			{
-				child_row: Object.assign({}, row, { is_rejected: is_rejected }),
-				doc: frm.doc,
-				entries: entries,
-				deleted: p.deleted.map((d) => d.name),
-				replace: cint(p.delete_all),
-			}
-		);
+		let summary = await frappe.xcall("erpnext.stock.serial_batch_inline_editor.upsert_bundle_entries", {
+			child_row: Object.assign({}, row, { is_rejected: is_rejected }),
+			doc: frm.doc,
+			entries: entries,
+			deleted: p.deleted.map((d) => d.name),
+			replace: cint(p.delete_all),
+		});
 
 		row[qty_field] = summary.total_qty;
 		if (row.received_qty != null) {

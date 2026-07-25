@@ -184,17 +184,11 @@ class SubcontractingReceipt(SubcontractingController):
 		self.auto_create_purchase_receipt()
 		self.update_job_card()
 
-	def on_update(self):
-		for table_field in ["items", "supplied_items"]:
-			if self.get(table_field):
-				self.set_serial_and_batch_bundle(table_field)
-
 	def on_cancel(self):
 		self.ignore_linked_doctypes = (
 			"GL Entry",
 			"Stock Ledger Entry",
 			"Repost Item Valuation",
-			"Serial and Batch Bundle",
 		)
 		self.validate_closed_subcontracting_order()
 		self.update_status_updater_args()

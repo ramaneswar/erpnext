@@ -25,7 +25,6 @@ SLE_FIELDS = (
 	"stock_value_difference",
 	"valuation_rate",
 	"voucher_detail_no",
-	"serial_and_batch_bundle",
 )
 
 
@@ -69,11 +68,7 @@ def add_invariant_check_fields(sles, filters):
 
 		balance_qty += sle.actual_qty
 		balance_stock_value += sle.stock_value_difference
-		if (
-			sle.voucher_type == "Stock Reconciliation"
-			and not sle.batch_no
-			and not sle.serial_and_batch_bundle
-		):
+		if sle.voucher_type == "Stock Reconciliation" and not sle.batch_no:
 			balance_qty = frappe.db.get_value("Stock Reconciliation Item", sle.voucher_detail_no, "qty")
 			if balance_qty is None:
 				balance_qty = sle.qty_after_transaction
@@ -106,9 +101,7 @@ def add_invariant_check_fields(sles, filters):
 
 def maintains_fifo_queue(sle):
 	# no queue is maintained for serialized/batchwise-valued stock
-	return not (
-		sle.serial_and_batch_bundle or sle.serial_no or (sle.batch_no and sle.use_batchwise_valuation)
-	)
+	return not (sle.serial_no or (sle.batch_no and sle.use_batchwise_valuation))
 
 
 def add_fifo_fields(sle, prev_sle):
@@ -181,12 +174,6 @@ def get_columns():
 			"fieldtype": "Link",
 			"label": _("Batch"),
 			"options": "Batch",
-		},
-		{
-			"fieldname": "serial_and_batch_bundle",
-			"fieldtype": "Link",
-			"label": _("Serial and Batch Bundle"),
-			"options": "Serial and Batch Bundle",
 		},
 		{
 			"fieldname": "use_batchwise_valuation",

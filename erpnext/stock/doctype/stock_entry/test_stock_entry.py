@@ -20,11 +20,6 @@ from erpnext.stock.doctype.material_request.test_material_request import (
 	get_in_transit_warehouse,
 	make_material_request,
 )
-from erpnext.stock.doctype.serial_and_batch_bundle.test_serial_and_batch_bundle import (
-	get_batch_from_bundle,
-	get_serial_nos_from_bundle,
-	make_serial_batch_bundle,
-)
 from erpnext.stock.doctype.serial_no.serial_no import *
 from erpnext.stock.doctype.stock_entry.stock_entry import (
 	FinishedGoodError,
@@ -37,6 +32,7 @@ from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
 	get_batches_for_voucher,
 	get_serial_nos_for_voucher,
 	get_voucher_entries,
+	has_bundled_entries,
 )
 from erpnext.stock.doctype.stock_reconciliation.stock_reconciliation import (
 	OpeningEntryAccountError,
@@ -45,6 +41,11 @@ from erpnext.stock.doctype.stock_reconciliation.test_stock_reconciliation import
 	create_stock_reconciliation,
 )
 from erpnext.stock.stock_ledger import NegativeStockError, get_previous_sle
+from erpnext.stock.tests.serial_batch_bundle_test_utils import (
+	get_batch_from_bundle,
+	get_serial_nos_from_bundle,
+	make_serial_batch_bundle,
+)
 from erpnext.tests.utils import ERPNextTestSuite
 
 
@@ -2225,10 +2226,13 @@ class TestStockEntry(ERPNextTestSuite):
 			do_not_submit=True,
 		)
 
+		se.submit()
 		se.reload()
-		sbb = se.items[0].serial_and_batch_bundle
-		frappe.db.set_value("Serial and Batch Bundle", sbb, "type_of_transaction", "Inward")
-		self.assertRaises(frappe.ValidationError, se.submit)
+		row = se.items[0]
+		# Direction is derived from the transfer legs, so it cannot drift: source is outward at
+		# s_warehouse, target is inward at t_warehouse.
+		self.assertTrue(has_bundled_entries("Stock Entry", se.name, row.name, row.s_warehouse, is_outward=1))
+		self.assertTrue(has_bundled_entries("Stock Entry", se.name, row.name, row.t_warehouse, is_outward=0))
 
 	def test_stock_entry_for_same_posting_date_and_time(self):
 		warehouse = "_Test Warehouse - _TC"

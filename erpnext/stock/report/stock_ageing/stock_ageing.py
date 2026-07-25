@@ -422,7 +422,7 @@ class FIFOSlots:
 		if row.voucher_type != "Stock Reconciliation":
 			return
 
-		if row.has_serial_no and (not row.batch_no or row.serial_no or row.serial_and_batch_bundle):
+		if row.has_serial_no and (not row.batch_no or row.serial_no):
 			if row.voucher_detail_no in self.stock_reco_voucher_wise_count:
 				# Legacy reconciliation with a single SLE has qty_after_transaction and
 				# stock_value_difference without an outward entry, so reset the queue first.
@@ -472,18 +472,17 @@ class FIFOSlots:
 		serial_nos = get_serial_nos(row.serial_no) if row.serial_no else []
 		batch_nos = self._get_row_batch_nos(row)
 
-		if row.serial_and_batch_bundle:
-			key = self._row_voucher_key(row)
-			if row.has_serial_no:
-				if bundle_wise_serial_nos:
-					serial_nos = bundle_wise_serial_nos.get(key) or []
-				else:
-					serial_nos = sorted(self._get_bundle_wise_serial_nos(row).get(key, [])) or []
-			elif row.has_batch_no:
-				if bundle_wise_batch_nos:
-					batch_nos = bundle_wise_batch_nos.get(key) or []
-				else:
-					batch_nos = self._get_bundle_wise_batch_nos(row).get(key, []) or []
+		key = self._row_voucher_key(row)
+		if row.has_serial_no and not serial_nos:
+			if bundle_wise_serial_nos:
+				serial_nos = bundle_wise_serial_nos.get(key) or []
+			else:
+				serial_nos = sorted(self._get_bundle_wise_serial_nos(row).get(key, [])) or []
+		elif row.has_batch_no and not batch_nos:
+			if bundle_wise_batch_nos:
+				batch_nos = bundle_wise_batch_nos.get(key) or []
+			else:
+				batch_nos = self._get_bundle_wise_batch_nos(row).get(key, []) or []
 
 		return self.uppercase_serial_nos(serial_nos), batch_nos
 
@@ -1066,7 +1065,6 @@ class FIFOSlots:
 				sle.serial_no,
 				sle.batch_no,
 				sle.qty_after_transaction,
-				sle.serial_and_batch_bundle,
 				sle.warehouse,
 			)
 			.where(

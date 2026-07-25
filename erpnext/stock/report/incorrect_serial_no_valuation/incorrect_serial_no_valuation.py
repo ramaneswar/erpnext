@@ -26,7 +26,7 @@ def get_data(filters):
 
 
 def get_bundles(data):
-	voucher_nos = [d.voucher_no for d in data if d.serial_and_batch_bundle]
+	voucher_nos = [d.voucher_no for d in data if not d.serial_nos]
 	bundle_dict = frappe._dict()
 	if not voucher_nos:
 		return bundle_dict
@@ -55,17 +55,17 @@ def get_bundles(data):
 def prepare_serial_nos(data, bundles):
 	serial_no_wise_data = {}
 	for row in data:
-		if not row.serial_nos and not row.serial_and_batch_bundle:
-			continue
-
-		if row.serial_and_batch_bundle:
-			key = (row.voucher_type, row.voucher_no, row.voucher_detail_no, row.warehouse)
-			for bundle in bundles.get(key, []):
+		key = (row.voucher_type, row.voucher_no, row.voucher_detail_no, row.warehouse)
+		if entries := bundles.get(key):
+			for bundle in entries:
 				sle = copy.deepcopy(row)
 				sle.serial_no = bundle.serial_no
 				sle.qty = bundle.qty
 				sle.valuation_rate = bundle.incoming_rate * (1 if sle.qty > 0 else -1)
 				serial_no_wise_data.setdefault(bundle.serial_no, []).append(sle)
+			continue
+
+		if not row.serial_nos:
 			continue
 
 		for serial_no in get_serial_nos(row.serial_nos):
@@ -123,7 +123,6 @@ def get_stock_ledger_entries(report_filters):
 		"voucher_detail_no",
 		"item_code",
 		"serial_no as serial_nos",
-		"serial_and_batch_bundle",
 		"actual_qty",
 		"posting_date",
 		"posting_time",
@@ -133,7 +132,7 @@ def get_stock_ledger_entries(report_filters):
 	]
 
 	filters = {"is_cancelled": 0}
-	or_filters = {"serial_no": ("is", "set"), "serial_and_batch_bundle": ("is", "set")}
+	or_filters = {"serial_no": ("is", "set"), "has_serial_no": 1}
 
 	if report_filters.get("item_code"):
 		filters["item_code"] = report_filters.get("item_code")

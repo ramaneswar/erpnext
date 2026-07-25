@@ -14,9 +14,6 @@ from frappe.utils import cint, floor, flt, get_link_to_form
 from frappe.utils.nestedset import get_descendants_of
 
 from erpnext.selling.doctype.product_bundle.product_bundle import get_active_product_bundle
-from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import (
-	get_auto_batch_nos,
-)
 from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
 	cancel_stock_location_ledgers,
 	delete_non_submitted_ledgers_for_voucher,
@@ -26,7 +23,10 @@ from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
 	submit_stock_location_ledgers,
 )
 from erpnext.stock.get_item_details import get_company_total_stock, get_conversion_factor
-from erpnext.stock.serial_batch_bundle import SerialBatchCreation
+from erpnext.stock.serial_batch_bundle import (
+	SerialBatchCreation,
+	get_auto_batch_nos,
+)
 from erpnext.utilities.transaction_base import TransactionBase
 
 from .mapper import (

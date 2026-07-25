@@ -438,14 +438,6 @@ class AccountsController(TransactionBase):
 			self._remove_advance_payment_ledger_entries()
 
 	def remove_serial_and_batch_bundle(self):
-		bundles = frappe.get_all(
-			"Serial and Batch Bundle",
-			filters={"voucher_type": self.doctype, "voucher_no": self.name, "docstatus": ("!=", 1)},
-		)
-
-		for bundle in bundles:
-			frappe.delete_doc("Serial and Batch Bundle", bundle.name)
-
 		batches = frappe.get_all(
 			"Batch", filters={"reference_doctype": self.doctype, "reference_name": self.name}
 		)

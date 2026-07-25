@@ -50,8 +50,6 @@ def make_stock_location_ledgers_from_sle(sle, allow_negative_stock=False):
 		)
 		return
 
-	adopt_orphan_draft_ledgers(sle)
-
 	if draft_ledgers_exist(sle):
 		reconcile_draft_ledgers(sle)
 		# validate_ledger_promotion already ran earlier, from post_process() during sle.submit(),
@@ -70,13 +68,9 @@ def make_stock_location_ledgers_from_sle(sle, allow_negative_stock=False):
 
 
 def validate_ledger_promotion(sle):
-	"""Mirrors Serial and Batch Bundle.submit()'s re-validation (duplicate/already-delivered
-	serial checks, future-entries checks) for SLL-native entries, which never create a bundle
-	document to submit in the first place. Skipped when a real bundle exists - that path already
-	gets this validation via StockLedgerEntry.on_submit()'s own bundle submission."""
-	if sle.get("serial_and_batch_bundle") or not frappe.get_cached_value(
-		"Item", sle.get("item_code"), "has_serial_no"
-	):
+	"""Re-validation before promoting SLL entries on voucher submit: duplicate/already-delivered
+	serial checks and future-entries checks."""
+	if not frappe.get_cached_value("Item", sle.get("item_code"), "has_serial_no"):
 		return
 
 	entries = get_serial_batch_details(sle)
@@ -99,33 +93,9 @@ def validate_ledger_promotion(sle):
 			"type_of_transaction": "Outward" if is_outward else "Inward",
 		}
 	)
-	doc = creation.build_ledger_bundle_doc(serial_nos=serial_nos)
-	doc.docstatus = 1
-	doc.validate_serial_nos_duplicate()
-	doc.check_future_entries_exists()
-
-
-def adopt_orphan_draft_ledgers(sle):
-	"""A draft emitted from the bundle can carry a stale voucher_detail_no/warehouse — e.g. a
-	packed row that make_packing_list regenerated after the bundle was pinned to it. The draft
-	shares its name with the bundle entry, so re-point drafts by name onto this SLE, letting the
-	normal reconcile+submit path adopt them instead of orphaning them under a dead detail no."""
-	bundle = sle.get("serial_and_batch_bundle")
-	if not bundle:
-		return
-
-	names = [entry.name for entry in get_bundle_entry_details(bundle) if entry.get("name")]
-	if not names:
-		return
-
-	table = frappe.qb.DocType("Stock Location Ledger")
-	(
-		frappe.qb.update(table)
-		.set(table.voucher_detail_no, sle.get("voucher_detail_no"))
-		.set(table.warehouse, sle.get("warehouse"))
-		.where((table.name.isin(names)) & (table.docstatus == 0))
-		.run()
-	)
+	resolved_entries = creation.resolve_entries(serial_nos=serial_nos)
+	creation.validate_serial_nos_duplicate(resolved_entries)
+	creation.check_future_entries_exists(resolved_entries)
 
 
 def draft_ledgers_exist(sle):
@@ -148,10 +118,10 @@ def draft_ledgers_exist(sle):
 
 def drop_stale_ledgers(names):
 	"""On the create path (no draft matched this SLE's voucher tuple), a pre-existing row
-	sharing a name is stale: an orphaned draft adopt_orphan_draft_ledgers missed, or a
-	cancelled row left behind by an internal cancel+resubmit cycle (e.g. a Landed Cost
-	Voucher repost reuses the same bundle entries, so the new insert collides with the
-	entry-derived name of the row it just cancelled). Drop it so ignore_duplicates does not
+	sharing a name is stale: an orphaned draft, or a cancelled row left behind by an internal
+	cancel+resubmit cycle (e.g. a Landed Cost Voucher repost reuses the same entries, so the
+	new insert collides with the entry-derived name of the row it just cancelled). Drop it so
+	ignore_duplicates does not
 	skip the fresh insert; a currently-submitted (docstatus=1) row is left alone, since that
 	would indicate a genuine duplicate submission rather than a stale leftover."""
 	if names:
@@ -183,37 +153,6 @@ def create_stock_location_ledgers(sle, allow_negative_stock=False):
 		repost_location_balance(key)
 
 	validate_no_negative_balance(list(seen.values()), allow_negative_stock=allow_negative_stock)
-
-
-def make_draft_ledgers_from_bundle(bundle):
-	if bundle.docstatus != 0 or not bundle.voucher_no or not bundle.voucher_detail_no:
-		return
-
-	if frappe.db.exists(
-		"Stock Ledger Entry",
-		{"voucher_no": bundle.voucher_no, "voucher_detail_no": bundle.voucher_detail_no},
-	):
-		return
-
-	delete_draft_ledgers(bundle.voucher_type, bundle.voucher_no, bundle.voucher_detail_no, bundle.warehouse)
-
-	entries = get_bundle_entry_details(bundle.name)
-	if not entries:
-		return
-
-	sle = frappe._dict(
-		{
-			"item_code": bundle.item_code,
-			"warehouse": bundle.warehouse,
-			"company": bundle.company,
-			"voucher_type": bundle.voucher_type,
-			"voucher_no": bundle.voucher_no,
-			"voucher_detail_no": bundle.voucher_detail_no,
-			"posting_datetime": bundle.posting_datetime,
-		}
-	)
-	values = [build_location_values(sle, entry, docstatus=0) for entry in entries]
-	frappe.db.bulk_insert("Stock Location Ledger", list(SLL_INSERT_FIELDS), values, ignore_duplicates=True)
 
 
 def delete_non_submitted_ledgers_for_voucher(voucher_type, voucher_no):
@@ -667,10 +606,6 @@ def set_inward_entry_valuation(sle, entries, prev_sle):
 
 
 def update_ledger_valuation(entries):
-	# The Serial and Batch Bundle document still gets created alongside SLL in this phase, and
-	# stays what other, not-yet-migrated code (and the doctype's own UI) reads directly - e.g.
-	# Serial and Batch Bundle.avg_rate. Mirror every correction there too so it never goes stale
-	# while it's still a live, user-facing document.
 	for entry in entries:
 		values = {
 			"incoming_rate": flt(entry.get("incoming_rate")),
@@ -678,8 +613,6 @@ def update_ledger_valuation(entries):
 			"stock_queue": entry.get("stock_queue"),
 		}
 		frappe.db.set_value("Stock Location Ledger", entry.get("name"), values, update_modified=False)
-		if frappe.db.exists("Serial and Batch Entry", entry.get("name")):
-			frappe.db.set_value("Serial and Batch Entry", entry.get("name"), values, update_modified=False)
 
 
 def remove_unmatched_draft_ledgers(sle, matched, is_outward):
@@ -870,9 +803,6 @@ def get_serial_batch_valuation_details(
 
 
 def get_serial_batch_details(sle):
-	if sle.get("serial_and_batch_bundle"):
-		return get_bundle_entry_details(sle.get("serial_and_batch_bundle"))
-
 	if sle.get("batch_no") or sle.get("serial_no"):
 		is_outward = 1 if flt(sle.get("actual_qty")) < 0 else 0
 		return [
@@ -921,29 +851,6 @@ def get_draft_ledger_entries(sle):
 			"stock_queue",
 			"type_of_transaction",
 		],
-	)
-
-
-def get_bundle_entry_details(bundle):
-	table = frappe.qb.DocType("Serial and Batch Entry")
-	return (
-		frappe.qb.from_(table)
-		.select(
-			table.name,
-			table.idx,
-			table.creation,
-			table.serial_no,
-			table.batch_no,
-			table.qty,
-			table.incoming_rate,
-			table.outgoing_rate,
-			table.stock_value_difference,
-			table.is_outward,
-			table.stock_queue,
-			table.type_of_transaction,
-		)
-		.where(table.parent == bundle)
-		.run(as_dict=True)
 	)
 
 

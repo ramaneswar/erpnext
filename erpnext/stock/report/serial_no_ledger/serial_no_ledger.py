@@ -142,7 +142,7 @@ def get_data(filters):
 					}
 				)
 
-		if row.serial_and_batch_bundle:
+		if not serial_nos:
 			key = (row.voucher_type, row.voucher_no, row.voucher_detail_no, row.warehouse)
 			serial_nos.extend(voucher_wise_serial_nos.get(key, []))
 
@@ -166,7 +166,7 @@ def get_data(filters):
 
 def get_serial_nos(filters, stock_ledgers):
 	bundle_wise_serial_nos = {}
-	voucher_nos = list({d.voucher_no for d in stock_ledgers if d.serial_and_batch_bundle})
+	voucher_nos = list({d.voucher_no for d in stock_ledgers if not d.serial_no})
 	if not voucher_nos:
 		return bundle_wise_serial_nos
 

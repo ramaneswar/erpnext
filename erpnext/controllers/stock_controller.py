@@ -46,14 +46,9 @@ class StockController(AccountsController):
 
 		super().validate()
 
-		if self.docstatus == 0:
-			for table_name in ["items", "packed_items", "supplied_items"]:
-				sbb.validate_duplicate_serial_and_batch_bundle(table_name)
-
 		if not self.get("is_return"):
 			self.validate_inspection()
 
-		sbb.validate_warehouse_of_sabb()
 		sbb.validate_serialized_batch()
 		sbb.clean_serial_nos()
 		self.validate_customer_provided_item()
@@ -244,11 +239,6 @@ class StockController(AccountsController):
 		from erpnext.stock.services.serial_batch_bundle_service import SerialBatchBundleService
 
 		return SerialBatchBundleService(self).delete_auto_created_batches()
-
-	def set_serial_and_batch_bundle(self, table_name=None, ignore_validate=False):
-		from erpnext.stock.services.serial_batch_bundle_service import SerialBatchBundleService
-
-		return SerialBatchBundleService(self).set_serial_and_batch_bundle(table_name, ignore_validate)
 
 	def get_sl_entries(self, d, args):
 		from erpnext.stock.services.stock_ledger_service import StockLedgerService

@@ -887,12 +887,11 @@ def get_warehouses_for_return(voucher_type, name):
 	return warehouses
 
 
-def get_returned_serial_nos(child_doc, parent_doc, serial_no_field=None, ignore_voucher_detail_no=None):
+def get_returned_serial_nos(child_doc, parent_doc, is_rejected=False, ignore_voucher_detail_no=None):
 	from erpnext.stock.doctype.serial_no.serial_no import (
 		get_serial_nos as get_serial_nos_from_serial_no,
 	)
 
-	is_rejected = serial_no_field == "rejected_serial_and_batch_bundle"
 	old_field = "rejected_serial_no" if is_rejected else "serial_no"
 
 	return_ref_field = frappe.scrub(child_doc.doctype)
@@ -956,51 +955,6 @@ def _get_returned_sll_rows(detail_warehouse_map, value_field):
 		result.append(row)
 
 	return result
-
-
-def get_returned_batches(child_doc, parent_doc, batch_no_field=None, ignore_voucher_detail_no=None):
-	batches = frappe._dict()
-
-	old_field = "batch_no"
-	is_rejected = batch_no_field == "rejected_serial_and_batch_bundle"
-
-	return_ref_field = frappe.scrub(child_doc.doctype)
-	if child_doc.doctype == "Delivery Note Item":
-		return_ref_field = "dn_detail"
-
-	fields = [
-		f"`{'tab' + child_doc.doctype}`.`name` as detail_no",
-		f"`{'tab' + child_doc.doctype}`.`batch_no`",
-		f"`{'tab' + child_doc.doctype}`.`stock_qty`",
-	]
-	if is_rejected:
-		fields.append(f"`{'tab' + child_doc.doctype}`.`rejected_warehouse`")
-
-	filters = [
-		[parent_doc.doctype, "return_against", "=", parent_doc.name],
-		[parent_doc.doctype, "is_return", "=", 1],
-		[child_doc.doctype, return_ref_field, "=", child_doc.name],
-		[parent_doc.doctype, "docstatus", "=", 1],
-	]
-
-	if is_rejected:
-		filters.append([child_doc.doctype, "rejected_qty", ">", 0])
-
-	# Required for POS Invoice
-	if ignore_voucher_detail_no:
-		filters.append([child_doc.doctype, "name", "!=", ignore_voucher_detail_no])
-
-	detail_warehouse_map = {}
-	for row in frappe.get_all(parent_doc.doctype, fields=fields, filters=filters):
-		if row.get(old_field):
-			batches.setdefault(row.get(old_field), row.get("stock_qty"))
-		else:
-			detail_warehouse_map[row.detail_no] = row.get("rejected_warehouse") if is_rejected else None
-
-	for row in _get_returned_sll_rows(detail_warehouse_map, "batch_no"):
-		batches[row.batch_no] = row.qty
-
-	return batches
 
 
 def available_serial_batch_for_return(field, doctype, reference_ids, is_rejected=False):

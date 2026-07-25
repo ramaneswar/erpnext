@@ -281,14 +281,12 @@ class StockEntry(StockController, SubcontractingInwardController):
 		if self.purpose_cls:
 			self.purpose_cls(self).validate()
 
-		sbb.validate_duplicate_serial_and_batch_bundle("items")
 		self.validate_posting_time()
 		self.validate_item()
 		self.validate_customer_provided_item()
 		self.set_transfer_qty()
 		self.validate_uom_is_integer("uom", "qty")
 		self.validate_uom_is_integer("stock_uom", "transfer_qty")
-		sbb.validate_warehouse_of_sabb()
 		self.validate_source_stock_entry()
 		self.validate_bom()
 		self.set_process_loss_qty()
@@ -355,7 +353,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 		if self.purpose_cls and hasattr(self.purpose_cls, "on_cancel"):
 			self.purpose_cls(self).on_cancel()
 
-		self.delink_asset_repair_sabb()
 		self.validate_closed_subcontracting_order()
 		self.update_subcontracting_order_status()
 		self.update_pick_list_status()
@@ -371,7 +368,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 			"GL Entry",
 			"Stock Ledger Entry",
 			"Repost Item Valuation",
-			"Serial and Batch Bundle",
 		)
 
 		self.make_gl_entries_on_cancel()
@@ -385,10 +381,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 		self.delete_auto_created_batches()
 		self.delete_linked_stock_entry()
 		super().on_cancel_subcontracting_inward()
-
-	def on_update(self):
-		super().on_update()
-		self.set_serial_and_batch_bundle()
 
 	def validate_job_card_fg_item(self):
 		if not self.job_card:
@@ -435,13 +427,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 				},
 			):
 				frappe.delete_doc("Stock Entry", d.name)
-
-	def delink_asset_repair_sabb(self):
-		if not self.asset_repair:
-			return
-
-		for row in self.items:
-			row.delink_asset_repair_sabb(self.asset_repair)
 
 	def set_transfer_qty(self):
 		self.validate_qty_is_not_zero()

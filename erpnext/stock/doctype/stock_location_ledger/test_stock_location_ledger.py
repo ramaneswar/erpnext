@@ -142,61 +142,6 @@ class TestStockLocationLedger(ERPNextTestSuite):
 		self.assertEqual(row.incoming_rate, 100)
 		self.assertEqual(row.qty_after_transaction, 8)
 
-	def test_draft_bundle_emits_balance_excluded_ledgers(self):
-		from erpnext.stock.doctype.serial_and_batch_bundle.test_serial_and_batch_bundle import (
-			make_serial_batch_bundle,
-		)
-		from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
-		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
-			make_draft_ledgers_from_bundle,
-		)
-
-		item = make_item(
-			properties={
-				"is_stock_item": 1,
-				"has_batch_no": 1,
-				"create_new_batch": 1,
-				"batch_number_series": "SLL-DFT-.####",
-				"valuation_rate": 100,
-			}
-		).name
-		voucher = make_stock_entry(item_code=item, target="_Test Warehouse - _TC", qty=5, basic_rate=100)
-
-		bundle = make_serial_batch_bundle(
-			{
-				"item_code": item,
-				"warehouse": "_Test Warehouse - _TC",
-				"voucher_type": "Stock Entry",
-				"voucher_no": voucher.name,
-				"qty": 5,
-				"rate": 100,
-				"type_of_transaction": "Inward",
-				"do_not_submit": True,
-			}
-		)
-		bundle_doc = frappe.get_doc("Serial and Batch Bundle", bundle.name)
-		bundle_doc.voucher_detail_no = frappe.generate_hash(length=10)
-		make_draft_ledgers_from_bundle(bundle_doc)
-
-		rows = frappe.get_all(
-			"Stock Location Ledger",
-			filters={"voucher_no": voucher.name, "voucher_detail_no": bundle_doc.voucher_detail_no},
-			fields=["batch_no", "qty", "docstatus"],
-		)
-		self.assertTrue(rows)
-		self.assertEqual(sum(r.qty for r in rows), 5)
-		self.assertEqual(rows[0].docstatus, 0)
-
-		repost_location_balance(
-			{"item_code": item, "warehouse": "_Test Warehouse - _TC", "batch_no": rows[0].batch_no}
-		)
-		qty_after = frappe.db.get_value(
-			"Stock Location Ledger",
-			{"voucher_detail_no": bundle_doc.voucher_detail_no, "batch_no": rows[0].batch_no},
-			"qty_after_transaction",
-		)
-		self.assertEqual(qty_after, 0)
-
 	def test_backdated_entry_recomputes_following_balances(self):
 		batch = frappe.generate_hash(length=10)
 		later = self.make_draft_ledger(
@@ -269,12 +214,11 @@ class TestStockLocationLedger(ERPNextTestSuite):
 		cancelled = frappe.db.count("Stock Location Ledger", {"voucher_no": se.name, "docstatus": 2})
 		self.assertTrue(cancelled)
 
-	def test_voucher_reader_matches_bundle_reader_for_batches(self):
+	def test_voucher_reader_returns_batches(self):
 		from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
 		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
 			get_batches_for_voucher,
 		)
-		from erpnext.stock.serial_batch_bundle import get_batches_from_bundle
 
 		batch_item = make_item(
 			properties={
@@ -286,20 +230,16 @@ class TestStockLocationLedger(ERPNextTestSuite):
 			}
 		).name
 		se = make_stock_entry(item_code=batch_item, target="_Test Warehouse - _TC", qty=6, basic_rate=100)
-		bundle = se.items[0].serial_and_batch_bundle
 
-		from_bundle = get_batches_from_bundle(bundle)
 		from_ledger = get_batches_for_voucher(se.doctype, se.name, se.items[0].name, "_Test Warehouse - _TC")
 
-		self.assertEqual(dict(from_bundle), dict(from_ledger))
 		self.assertEqual(sum(from_ledger.values()), 6)
 
-	def test_voucher_reader_matches_bundle_reader_for_serials(self):
+	def test_voucher_reader_returns_serial_nos(self):
 		from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
 		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
 			get_serial_nos_for_voucher,
 		)
-		from erpnext.stock.serial_batch_bundle import get_serial_nos
 
 		serial_item = make_item(
 			properties={
@@ -310,12 +250,9 @@ class TestStockLocationLedger(ERPNextTestSuite):
 			}
 		).name
 		se = make_stock_entry(item_code=serial_item, target="_Test Warehouse - _TC", qty=3, basic_rate=100)
-		bundle = se.items[0].serial_and_batch_bundle
 
-		from_bundle = sorted(get_serial_nos(bundle))
-		from_ledger = sorted(
-			get_serial_nos_for_voucher(se.doctype, se.name, se.items[0].name, "_Test Warehouse - _TC")
+		from_ledger = get_serial_nos_for_voucher(
+			se.doctype, se.name, se.items[0].name, "_Test Warehouse - _TC"
 		)
 
-		self.assertEqual(from_bundle, from_ledger)
 		self.assertEqual(len(from_ledger), 3)

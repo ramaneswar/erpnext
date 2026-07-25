@@ -1895,8 +1895,8 @@ class TestStockAgeing(ERPNextTestSuite):
 		from frappe.utils import add_days, getdate, nowdate
 
 		from erpnext.stock.doctype.item.test_item import make_item
-		from erpnext.stock.doctype.serial_and_batch_bundle.test_serial_and_batch_bundle import (
-			get_batch_from_bundle,
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			get_batches_for_voucher,
 		)
 		from erpnext.stock.doctype.stock_reconciliation.test_stock_reconciliation import (
 			create_stock_reconciliation,
@@ -1924,7 +1924,17 @@ class TestStockAgeing(ERPNextTestSuite):
 			posting_date=add_days(base_date, -2),
 			posting_time="10:00:00",
 		)
-		batch_no = get_batch_from_bundle(opening_reco.items[0].serial_and_batch_bundle)
+		batch_no = next(
+			iter(
+				get_batches_for_voucher(
+					opening_reco.doctype,
+					opening_reco.name,
+					opening_reco.items[0].name,
+					opening_reco.items[0].warehouse,
+				)
+			),
+			None,
+		)
 		frappe.db.set_value("Batch", batch_no, "use_batchwise_valuation", 1)
 
 		create_stock_reconciliation(
@@ -1960,8 +1970,8 @@ class TestStockAgeing(ERPNextTestSuite):
 		from frappe.utils import add_days, nowdate
 
 		from erpnext.stock.doctype.item.test_item import make_item
-		from erpnext.stock.doctype.serial_and_batch_bundle.test_serial_and_batch_bundle import (
-			get_batch_from_bundle,
+		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+			get_batches_for_voucher,
 		)
 		from erpnext.stock.doctype.stock_reconciliation.test_stock_reconciliation import (
 			create_stock_reconciliation,
@@ -1989,7 +1999,17 @@ class TestStockAgeing(ERPNextTestSuite):
 			posting_date=add_days(base_date, -2),
 			posting_time="10:00:00",
 		)
-		batch_no = get_batch_from_bundle(reco.items[0].serial_and_batch_bundle)
+		batch_no = next(
+			iter(
+				get_batches_for_voucher(
+					reco.doctype,
+					reco.name,
+					reco.items[0].name,
+					reco.items[0].warehouse,
+				)
+			),
+			None,
+		)
 		frappe.db.set_value("Batch", batch_no, "use_batchwise_valuation", 1)
 
 		create_stock_reconciliation(
