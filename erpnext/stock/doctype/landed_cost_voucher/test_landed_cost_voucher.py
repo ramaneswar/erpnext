@@ -16,8 +16,10 @@ from erpnext.stock.doctype.purchase_receipt.test_purchase_receipt import (
 	get_gl_entries,
 	make_purchase_receipt,
 )
-from erpnext.stock.doctype.serial_and_batch_bundle.test_serial_and_batch_bundle import (
-	get_serial_nos_from_bundle,
+from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+	get_serial_nos_for_voucher,
+	get_voucher_entries,
+	has_bundled_entries,
 )
 from erpnext.stock.serial_batch_bundle import SerialNoValuation
 from erpnext.tests.utils import ERPNextTestSuite
@@ -26,6 +28,14 @@ from erpnext.tests.utils import ERPNextTestSuite
 class TestLandedCostVoucher(ERPNextTestSuite):
 	def setUp(self):
 		self.load_test_records("Currency Exchange")
+
+	def get_row_avg_rate(self, voucher_type, voucher_no, row):
+		entries = get_voucher_entries(
+			voucher_type, voucher_no, row.name, row.warehouse, fields=["qty", "incoming_rate"]
+		)
+		total_qty = sum(abs(flt(entry.qty)) for entry in entries)
+		total_amount = sum(abs(flt(entry.qty)) * flt(entry.incoming_rate) for entry in entries)
+		return total_amount / total_qty if total_qty else 0.0
 
 	def test_get_vendor_invoices_runs(self):
 		# get_vendor_invoice_query filters unclaimed vendor invoices; the threshold moved from a HAVING
@@ -387,7 +397,9 @@ class TestLandedCostVoucher(ERPNextTestSuite):
 		pr.submit()
 		pr.load_from_db()
 
-		serial_no = get_serial_nos_from_bundle(pr.items[0].serial_and_batch_bundle)[0]
+		serial_no = get_serial_nos_for_voucher(
+			"Purchase Receipt", pr.name, pr.items[0].name, pr.items[0].warehouse
+		)[0]
 
 		sn_obj = SerialNoValuation(
 			sle=frappe._dict(
@@ -761,7 +773,7 @@ class TestLandedCostVoucher(ERPNextTestSuite):
 			self.assertEqual(row.valuation_rate, 100)
 			self.assertFalse(row.serial_no)
 			self.assertFalse(row.batch_no)
-			self.assertFalse(row.serial_and_batch_bundle)
+			self.assertFalse(has_bundled_entries("Purchase Receipt", pr.name, row.name, row.warehouse))
 
 			if row.item_code == sn_item:
 				row.db_set("serial_no", ", ".join(serial_nos))
@@ -803,10 +815,10 @@ class TestLandedCostVoucher(ERPNextTestSuite):
 
 		for row in pr.items:
 			self.assertEqual(row.valuation_rate, 102)
-			self.assertTrue(row.serial_and_batch_bundle)
+			self.assertTrue(has_bundled_entries("Purchase Receipt", pr.name, row.name, row.warehouse))
 			self.assertEqual(
 				row.valuation_rate,
-				frappe.db.get_value("Serial and Batch Bundle", row.serial_and_batch_bundle, "avg_rate"),
+				self.get_row_avg_rate("Purchase Receipt", pr.name, row),
 			)
 
 		lcv.cancel()
@@ -814,15 +826,15 @@ class TestLandedCostVoucher(ERPNextTestSuite):
 
 		for row in pr.items:
 			self.assertEqual(row.valuation_rate, 100)
-			self.assertTrue(row.serial_and_batch_bundle)
+			self.assertTrue(has_bundled_entries("Purchase Receipt", pr.name, row.name, row.warehouse))
 			self.assertEqual(
 				row.valuation_rate,
-				frappe.db.get_value("Serial and Batch Bundle", row.serial_and_batch_bundle, "avg_rate"),
+				self.get_row_avg_rate("Purchase Receipt", pr.name, row),
 			)
 
 	def test_do_not_validate_landed_cost_voucher_with_serial_batch_for_legacy_pr(self):
 		from erpnext.stock.doctype.item.test_item import make_item
-		from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import get_auto_batch_nos
+		from erpnext.stock.serial_batch_bundle import get_auto_batch_nos
 
 		frappe.flags.ignore_serial_batch_bundle_validation = True
 		frappe.flags.use_serial_and_batch_fields = True
@@ -1005,10 +1017,10 @@ class TestLandedCostVoucher(ERPNextTestSuite):
 
 		for row in pr.items:
 			self.assertEqual(row.valuation_rate, 102)
-			self.assertTrue(row.serial_and_batch_bundle)
+			self.assertTrue(has_bundled_entries("Purchase Receipt", pr.name, row.name, row.warehouse))
 			self.assertEqual(
 				row.valuation_rate,
-				frappe.db.get_value("Serial and Batch Bundle", row.serial_and_batch_bundle, "avg_rate"),
+				self.get_row_avg_rate("Purchase Receipt", pr.name, row),
 			)
 
 		lcv.cancel()
@@ -1016,10 +1028,10 @@ class TestLandedCostVoucher(ERPNextTestSuite):
 
 		for row in pr.items:
 			self.assertEqual(row.valuation_rate, 100)
-			self.assertTrue(row.serial_and_batch_bundle)
+			self.assertTrue(has_bundled_entries("Purchase Receipt", pr.name, row.name, row.warehouse))
 			self.assertEqual(
 				row.valuation_rate,
-				frappe.db.get_value("Serial and Batch Bundle", row.serial_and_batch_bundle, "avg_rate"),
+				self.get_row_avg_rate("Purchase Receipt", pr.name, row),
 			)
 
 	def test_do_not_validate_against_landed_cost_voucher_for_serial_for_legacy_pr(self):
@@ -1127,10 +1139,10 @@ class TestLandedCostVoucher(ERPNextTestSuite):
 
 		for row in pr.items:
 			self.assertEqual(row.valuation_rate, 104)
-			self.assertTrue(row.serial_and_batch_bundle)
+			self.assertTrue(has_bundled_entries("Purchase Receipt", pr.name, row.name, row.warehouse))
 			self.assertEqual(
 				row.valuation_rate,
-				frappe.db.get_value("Serial and Batch Bundle", row.serial_and_batch_bundle, "avg_rate"),
+				self.get_row_avg_rate("Purchase Receipt", pr.name, row),
 			)
 
 		lcv.cancel()
@@ -1138,10 +1150,10 @@ class TestLandedCostVoucher(ERPNextTestSuite):
 
 		for row in pr.items:
 			self.assertEqual(row.valuation_rate, 100)
-			self.assertTrue(row.serial_and_batch_bundle)
+			self.assertTrue(has_bundled_entries("Purchase Receipt", pr.name, row.name, row.warehouse))
 			self.assertEqual(
 				row.valuation_rate,
-				frappe.db.get_value("Serial and Batch Bundle", row.serial_and_batch_bundle, "avg_rate"),
+				self.get_row_avg_rate("Purchase Receipt", pr.name, row),
 			)
 
 	def test_lcv_for_work_order_scr(self):

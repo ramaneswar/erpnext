@@ -14,9 +14,8 @@ from frappe.utils.data import DateTimeLikeObject
 
 import erpnext
 from erpnext.stock.doctype.inventory_dimension.inventory_dimension import get_inventory_dimensions
-from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import get_available_serial_nos
 from erpnext.stock.doctype.warehouse.warehouse import get_child_warehouses
-from erpnext.stock.serial_batch_bundle import BatchNoValuation, SerialNoValuation
+from erpnext.stock.serial_batch_bundle import BatchNoValuation, SerialNoValuation, get_available_serial_nos
 from erpnext.stock.valuation import FIFOValuation, LIFOValuation
 
 BarcodeScanResult = dict[str, str | None]
@@ -252,48 +251,19 @@ def get_incoming_rate(args: dict | str, raise_error_if_no_rate: bool = True, fal
 
 	in_rate = None
 
-	item_details = frappe.get_cached_value(
-		"Item", args.get("item_code"), ["has_serial_no", "has_batch_no"], as_dict=1
-	)
-
 	use_moving_avg_for_batch = frappe.get_single_value("Stock Settings", "do_not_use_batchwise_valuation")
 
 	if isinstance(args, dict):
 		args = frappe._dict(args)
 
-	if item_details and item_details.has_serial_no and args.get("serial_and_batch_bundle"):
-		args.actual_qty = args.qty
-		sn_obj = SerialNoValuation(
-			sle=args,
-			warehouse=args.get("warehouse"),
-			item_code=args.get("item_code"),
-		)
-
-		return sn_obj.get_incoming_rate()
-
-	elif (
-		item_details
-		and item_details.has_batch_no
-		and args.get("serial_and_batch_bundle")
-		and not use_moving_avg_for_batch
-	):
-		args.actual_qty = args.qty
-		batch_obj = BatchNoValuation(
-			sle=args,
-			warehouse=args.get("warehouse"),
-			item_code=args.get("item_code"),
-		)
-
-		return batch_obj.get_incoming_rate()
-
-	elif (args.get("serial_no") or "").strip() and not args.get("serial_and_batch_bundle"):
+	if (args.get("serial_no") or "").strip():
 		args.actual_qty = args.qty
 		args.serial_nos = get_serial_nos_data(args.get("serial_no"))
 
 		sn_obj = SerialNoValuation(sle=args, warehouse=args.get("warehouse"), item_code=args.get("item_code"))
 
 		return sn_obj.get_incoming_rate()
-	elif args.get("batch_no") and not args.get("serial_and_batch_bundle") and not use_moving_avg_for_batch:
+	elif args.get("batch_no") and not use_moving_avg_for_batch:
 		args.actual_qty = args.qty
 		args.batch_nos = frappe._dict({args.batch_no: args})
 

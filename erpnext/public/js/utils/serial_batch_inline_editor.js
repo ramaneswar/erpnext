@@ -7,7 +7,6 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 		this.cdn = cdn;
 		this.wrapper = $(wrapper);
 		this.is_rejected = cint(is_rejected);
-		this.bundle_field = this.is_rejected ? "rejected_serial_and_batch_bundle" : "serial_and_batch_bundle";
 		this.config = erpnext.stock.get_sbie_config(frm.doc.doctype, cdt) || {};
 		this.qty_field = this.is_rejected ? "rejected_qty" : this.config.qty_field || "qty";
 		this.start = 0;
@@ -23,8 +22,8 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 		return locals[this.cdt][this.cdn];
 	}
 
-	get bundle() {
-		return this.row[this.bundle_field];
+	get warehouse() {
+		return erpnext.stock.get_sbie_warehouse(this.row, this.is_rejected);
 	}
 
 	get pending_key() {
@@ -261,12 +260,16 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 
 	download_csv() {
 		let url;
-		if (this.bundle) {
-			url = `/api/method/erpnext.stock.doctype.serial_and_batch_bundle.inline_editor.download_bundle_entries_csv?bundle=${encodeURIComponent(
-				this.bundle
-			)}`;
+		if (this.server_total_count) {
+			let params = new URLSearchParams({
+				voucher_type: this.frm.doc.doctype,
+				voucher_no: this.frm.doc.name,
+				voucher_detail_no: this.row.name,
+				warehouse: this.warehouse,
+			});
+			url = `/api/method/erpnext.stock.serial_batch_inline_editor.download_ledger_entries_csv?${params}`;
 		} else {
-			url = `/api/method/erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle.download_blank_csv_template?content=${encodeURIComponent(
+			url = `/api/method/erpnext.stock.serial_batch_bundle.download_blank_csv_template?content=${encodeURIComponent(
 				JSON.stringify(this.get_csv_columns())
 			)}`;
 		}
@@ -286,10 +289,10 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 	}
 
 	async import_csv_file(file_url) {
-		let data = await this.call(
-			"erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle.upload_csv_file",
-			{ item_code: this.row.item_code, file_path: file_url }
-		);
+		let data = await this.call("erpnext.stock.serial_batch_bundle.upload_csv_file", {
+			item_code: this.row.item_code,
+			file_path: file_url,
+		});
 
 		let entries = [];
 		if (data.serial_nos && data.serial_nos.length) {
@@ -599,19 +602,16 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 	}
 
 	async auto_fetch_entries(qty, based_on, warehouse) {
-		let data = await this.call(
-			"erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle.get_auto_data",
-			{
-				item_code: this.row.item_code,
-				warehouse: warehouse,
-				has_serial_no: this.item.has_serial_no,
-				has_batch_no: this.item.has_batch_no,
-				qty: qty,
-				based_on: based_on,
-				posting_date: this.frm.doc.posting_date,
-				posting_time: this.frm.doc.posting_time,
-			}
-		);
+		let data = await this.call("erpnext.stock.serial_batch_bundle.get_auto_data", {
+			item_code: this.row.item_code,
+			warehouse: warehouse,
+			has_serial_no: this.item.has_serial_no,
+			has_batch_no: this.item.has_batch_no,
+			qty: qty,
+			based_on: based_on,
+			posting_date: this.frm.doc.posting_date,
+			posting_time: this.frm.doc.posting_time,
+		});
 
 		if (!data || !data.length) {
 			frappe.msgprint(
@@ -828,20 +828,21 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 	}
 
 	async load_page() {
-		if (!this.bundle) {
+		if (this.frm.doc.__islocal || !this.row.name || this.row.name.startsWith("new-")) {
+			// Unsaved parent/row - there is no real voucher_detail_no to key ledger rows by yet.
 			this.server_total_count = 0;
 			this.server_total_qty = 0;
 			this.last_entries = [];
 			this._totals_loaded = true;
 		} else if (!this._totals_loaded || this.start < this.server_total_count) {
-			let data = await this.call(
-				"erpnext.stock.doctype.serial_and_batch_bundle.inline_editor.get_bundle_entries",
-				{
-					bundle: this.bundle,
-					start: this.start,
-					page_length: this.page_length,
-				}
-			);
+			let data = await this.call("erpnext.stock.serial_batch_inline_editor.get_ledger_entries", {
+				voucher_type: this.frm.doc.doctype,
+				voucher_no: this.frm.doc.name,
+				voucher_detail_no: this.row.name,
+				warehouse: this.warehouse,
+				start: this.start,
+				page_length: this.page_length,
+			});
 			this.server_total_count = data.total_count;
 			this.server_total_qty = flt(data.total_qty);
 			this.last_entries = data.entries;
@@ -908,7 +909,7 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 			frappe.model.set_value(this.cdt, this.cdn, this.qty_field, this.server_total_qty);
 			frappe.show_alert({
 				message: __(
-					"Qty updated to {0} to match the Serial and Batch Bundle. Please save the document.",
+					"Qty updated to {0} to match the serial / batch entries. Please save the document.",
 					[this.server_total_qty]
 				),
 				indicator: "orange",
@@ -1132,20 +1133,21 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 	}
 
 	async upsert({ entries = [], deleted = [], replace = 0 }) {
-		let summary = await this.call(
-			"erpnext.stock.doctype.serial_and_batch_bundle.inline_editor.upsert_bundle_entries",
-			{
-				child_row: Object.assign({}, this.row, { is_rejected: this.is_rejected }),
-				doc: this.frm.doc,
-				entries: entries,
-				deleted: deleted,
-				replace: replace,
-			}
-		);
-
-		if (this.bundle !== summary.bundle) {
-			await frappe.model.set_value(this.cdt, this.cdn, this.bundle_field, summary.bundle);
+		if (this.frm.doc.__islocal || !this.row.name || this.row.name.startsWith("new-")) {
+			frappe.msgprint(
+				__("Please save the document first, then select Serial / Batch entries for this row.")
+			);
+			return;
 		}
+
+		let summary = await this.call("erpnext.stock.serial_batch_inline_editor.upsert_bundle_entries", {
+			child_row: Object.assign({}, this.row, { is_rejected: this.is_rejected }),
+			doc: this.frm.doc,
+			entries: entries,
+			deleted: deleted,
+			replace: replace,
+		});
+
 		await frappe.model.set_value(this.cdt, this.cdn, this.qty_field, summary.total_qty);
 
 		this._totals_loaded = false;
@@ -1212,6 +1214,14 @@ erpnext.stock.get_sbie_row = function (frm, cdn) {
 	return {};
 };
 
+erpnext.stock.get_sbie_warehouse = function (row, is_rejected) {
+	if (is_rejected) {
+		return row.rejected_warehouse;
+	}
+
+	return row.warehouse || row.s_warehouse || row.t_warehouse;
+};
+
 erpnext.stock.get_sbie_pending_map = function (frm) {
 	let store = (frm._sbie_pending = frm._sbie_pending || {});
 	return (store[frm.doc.name] = store[frm.doc.name] || {});
@@ -1230,14 +1240,20 @@ erpnext.stock.flush_serial_batch_pending = async function (frm) {
 		}
 
 		let [cdn, is_rejected] = key.split("::");
+		is_rejected = cint(is_rejected);
 		let { row, config } = erpnext.stock.get_sbie_row(frm, cdn);
 		if (!row) {
 			delete pending_map[key];
 			continue;
 		}
 
-		let bundle_field = cint(is_rejected) ? "rejected_serial_and_batch_bundle" : "serial_and_batch_bundle";
-		if (p.delete_all && !row[bundle_field] && !p.new_entries.length) {
+		let qty_field = is_rejected ? "rejected_qty" : config.qty_field || "qty";
+
+		if (frm.doc.__islocal || !row.name || row.name.startsWith("new-")) {
+			// No real voucher_no/voucher_detail_no exists yet to key Stock Location Ledger rows
+			// by - carry the selection on the row's own plain fields instead, same fallback the
+			// server side uses for pre-insert composition (e.g. Work Order mapping).
+			erpnext.stock.apply_sbie_pending_as_plain_fields(row, p, qty_field);
 			delete pending_map[key];
 			continue;
 		}
@@ -1252,23 +1268,44 @@ erpnext.stock.flush_serial_batch_pending = async function (frm) {
 			})
 		);
 
-		let summary = await frappe.xcall(
-			"erpnext.stock.doctype.serial_and_batch_bundle.inline_editor.upsert_bundle_entries",
-			{
-				child_row: Object.assign({}, row, { is_rejected: cint(is_rejected) }),
-				doc: frm.doc,
-				entries: entries,
-				deleted: p.deleted.map((d) => d.name),
-				replace: cint(p.delete_all),
-			}
-		);
+		let summary = await frappe.xcall("erpnext.stock.serial_batch_inline_editor.upsert_bundle_entries", {
+			child_row: Object.assign({}, row, { is_rejected: is_rejected }),
+			doc: frm.doc,
+			entries: entries,
+			deleted: p.deleted.map((d) => d.name),
+			replace: cint(p.delete_all),
+		});
 
-		row[bundle_field] = summary.bundle;
-		row[cint(is_rejected) ? "rejected_qty" : config.qty_field || "qty"] = summary.total_qty;
+		row[qty_field] = summary.total_qty;
 		if (row.received_qty != null) {
 			row.received_qty = flt(row.qty) + flt(row.rejected_qty);
 		}
 		delete pending_map[key];
+	}
+};
+
+erpnext.stock.apply_sbie_pending_as_plain_fields = function (row, pending, qty_field) {
+	row.use_serial_batch_fields = 1;
+
+	if (pending.delete_all) {
+		row.serial_no = null;
+		row.batch_no = null;
+		row[qty_field] = 0;
+		return;
+	}
+
+	let serial_nos = pending.new_entries.filter((e) => e.serial_no).map((e) => e.serial_no);
+	if (serial_nos.length) {
+		row.serial_no = serial_nos.join("\n");
+		row[qty_field] = serial_nos.length;
+	}
+
+	let batch_entry = pending.new_entries.find((e) => e.batch_no);
+	if (batch_entry) {
+		row.batch_no = batch_entry.batch_no;
+		if (!serial_nos.length) {
+			row[qty_field] = flt(batch_entry.qty) || 1;
+		}
 	}
 };
 
@@ -1327,9 +1364,7 @@ erpnext.stock.toggle_legacy_bundle_fields = function (grid_form, editor_active) 
 	let legacy_fields = [
 		"add_serial_batch_bundle",
 		"pick_serial_and_batch",
-		"serial_and_batch_bundle",
 		"add_serial_batch_for_rejected_qty",
-		"rejected_serial_and_batch_bundle",
 	];
 
 	for (let fieldname of legacy_fields) {

@@ -82,7 +82,6 @@ class StockLedgerService:
 			{
 				"item_code": d.get("item_code", None),
 				"warehouse": d.get("warehouse", None),
-				"serial_and_batch_bundle": d.get("serial_and_batch_bundle"),
 				"posting_date": self.doc.posting_date,
 				"posting_time": self.doc.posting_time,
 				"fiscal_year": get_fiscal_year(self.doc.posting_date, company=self.doc.company)[0],
@@ -207,12 +206,7 @@ class StockLedgerService:
 		from erpnext.stock.stock_ledger import make_sl_entries
 
 		make_sl_entries(sl_entries, allow_negative_stock, via_landed_cost_voucher)
-		update_batch_qty(
-			self.doc.doctype,
-			self.doc.name,
-			self.doc.docstatus,
-			via_landed_cost_voucher=via_landed_cost_voucher,
-		)
+		update_batch_qty(self.doc.doctype, self.doc.name, self.doc.docstatus)
 
 		SerialBatchBundleService(self.doc).validate_reserved_batches()
 

@@ -15,11 +15,11 @@ from erpnext.manufacturing.doctype.work_order.work_order import OverProductionEr
 from erpnext.selling.doctype.sales_order.mapper import make_delivery_note
 from erpnext.selling.doctype.sales_order.test_sales_order import make_sales_order
 from erpnext.stock.doctype.item.test_item import create_item, make_item
-from erpnext.stock.doctype.serial_and_batch_bundle.test_serial_and_batch_bundle import (
-	get_batch_from_bundle,
-	get_serial_nos_from_bundle,
-)
 from erpnext.stock.doctype.stock_entry.test_stock_entry import make_stock_entry
+from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+	get_batches_for_voucher,
+	get_serial_nos_for_voucher,
+)
 from erpnext.stock.doctype.stock_reconciliation.test_stock_reconciliation import (
 	create_stock_reconciliation,
 )
@@ -2804,7 +2804,9 @@ class TestProductionPlan(ERPNextTestSuite):
 			"SN Raw Material For SR 3",
 		]:
 			se = make_stock_entry(item_code=item_code, target=warehouse, qty=5, basic_rate=100)
-			additional_serial_nos.extend(get_serial_nos_from_bundle(se.items[0].serial_and_batch_bundle))
+			additional_serial_nos.extend(
+				get_serial_nos_for_voucher("Stock Entry", se.name, se.items[0].name, se.items[0].t_warehouse)
+			)
 
 		self.assertTrue(additional_serial_nos)
 
@@ -2821,7 +2823,7 @@ class TestProductionPlan(ERPNextTestSuite):
 		reserved_entries = sre.get_reserved_entries("Production Plan", plan.name)
 		self.assertEqual(len(reserved_entries), 45)
 		serial_nos_res_for_pp = frappe.get_all(
-			"Serial and Batch Entry",
+			"Stock Reservation Serial Batch",
 			filters={"parent": ("in", [x.name for x in reserved_entries]), "docstatus": 1},
 			pluck="serial_no",
 		)
@@ -2839,7 +2841,7 @@ class TestProductionPlan(ERPNextTestSuite):
 			sre = StockReservation(wo_doc)
 			reserved_entries = sre.get_reserved_entries("Work Order", wo_doc.name)
 			serial_nos_res_for_wo = frappe.get_all(
-				"Serial and Batch Entry",
+				"Stock Reservation Serial Batch",
 				filters={"parent": ("in", [x.name for x in reserved_entries]), "docstatus": 1},
 				pluck="serial_no",
 			)
@@ -2952,8 +2954,10 @@ class TestProductionPlan(ERPNextTestSuite):
 			"Batch Raw Material For SR 3",
 		]:
 			se = make_stock_entry(item_code=item_code, target=warehouse, qty=5, basic_rate=100)
-			batch_no = get_batch_from_bundle(se.items[0].serial_and_batch_bundle)
-			additional_batches.append(batch_no)
+			batches = get_batches_for_voucher(
+				"Stock Entry", se.name, se.items[0].name, se.items[0].t_warehouse
+			)
+			additional_batches.append(next(iter(batches), None))
 
 		self.assertTrue(additional_batches)
 
@@ -2970,7 +2974,7 @@ class TestProductionPlan(ERPNextTestSuite):
 		reserved_entries = sre.get_reserved_entries("Production Plan", plan.name)
 		self.assertEqual(len(reserved_entries), 9)
 		batches_reserved_for_pp = frappe.get_all(
-			"Serial and Batch Entry",
+			"Stock Reservation Serial Batch",
 			filters={"parent": ("in", [x.name for x in reserved_entries]), "docstatus": 1},
 			pluck="batch_no",
 		)
@@ -2988,7 +2992,7 @@ class TestProductionPlan(ERPNextTestSuite):
 			sre = StockReservation(wo_doc)
 			reserved_entries = sre.get_reserved_entries("Work Order", wo_doc.name)
 			batches_reserved_for_wo = frappe.get_all(
-				"Serial and Batch Entry",
+				"Stock Reservation Serial Batch",
 				filters={"parent": ("in", [x.name for x in reserved_entries]), "docstatus": 1},
 				pluck="batch_no",
 			)

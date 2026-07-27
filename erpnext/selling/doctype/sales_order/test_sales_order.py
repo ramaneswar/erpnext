@@ -35,6 +35,11 @@ from erpnext.selling.doctype.sales_order.sales_order import (
 )
 from erpnext.stock.doctype.item.test_item import make_item
 from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
+from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+	get_batches_for_voucher,
+	get_serial_nos_for_voucher,
+	has_bundled_entries,
+)
 from erpnext.stock.get_item_details import get_bin_details
 from erpnext.tests.utils import ERPNextTestSuite
 
@@ -2402,11 +2407,10 @@ class TestSalesOrder(ERPNextTestSuite):
 		pick_list = create_pick_list(so.name)
 
 		pick_list.save()
-		batch_no = frappe.get_all(
-			"Serial and Batch Entry",
-			filters={"parent": se.items[0].serial_and_batch_bundle},
-			fields=["batch_no"],
-		)[0].batch_no
+		batch_no = next(
+			iter(get_batches_for_voucher("Stock Entry", se.name, se.items[0].name, se.items[0].t_warehouse)),
+			None,
+		)
 
 		for row in pick_list.locations:
 			self.assertEqual(row.qty, 10.0)
@@ -2889,36 +2893,58 @@ class TestSalesOrder(ERPNextTestSuite):
 		dn = make_delivery_note(so.name, kwargs={"for_reserved_stock": True})
 		dn.save()
 
-		self.assertTrue(dn.packed_items[1].serial_and_batch_bundle)
+		self.assertTrue(
+			has_bundled_entries(
+				"Delivery Note", dn.name, dn.packed_items[1].name, dn.packed_items[1].warehouse
+			)
+		)
 
-		from erpnext.stock.serial_batch_bundle import get_batches_from_bundle, get_serial_nos
-
-		serial_nos_in_bundle = get_serial_nos(dn.packed_items[1].serial_and_batch_bundle)
-		batches_in_bundle = list(get_batches_from_bundle(dn.packed_items[1].serial_and_batch_bundle).keys())
+		serial_nos_in_bundle = get_serial_nos_for_voucher(
+			"Delivery Note", dn.name, dn.packed_items[1].name, dn.packed_items[1].warehouse
+		)
+		batches_in_bundle = list(
+			get_batches_for_voucher(
+				"Delivery Note", dn.name, dn.packed_items[1].name, dn.packed_items[1].warehouse
+			).keys()
+		)
 
 		self.assertEqual(sre_serial_nos, serial_nos_in_bundle)
 		self.assertEqual(sre_batch_nos, batches_in_bundle)
 
 		dn.items[0].qty = 5
 		dn.save()
-		sabb_doc = frappe.get_doc("Serial and Batch Bundle", dn.packed_items[1].serial_and_batch_bundle)
-		sabb_doc.entries = sabb_doc.entries[:5]
-		sabb_doc.company = dn.company
-		sabb_doc.save()
 		dn.submit()
+		dn.reload()
 
-		serial_nos = set(sre_serial_nos) - set(get_serial_nos(sabb_doc.name))
-		batch_nos = set(sre_batch_nos) - set(get_batches_from_bundle(sabb_doc.name).keys())
+		delivered_serial_nos = get_serial_nos_for_voucher(
+			"Delivery Note", dn.name, dn.packed_items[1].name, dn.packed_items[1].warehouse
+		)
+		delivered_batch_nos = get_batches_for_voucher(
+			"Delivery Note", dn.name, dn.packed_items[1].name, dn.packed_items[1].warehouse
+		)
+
+		serial_nos = set(sre_serial_nos) - set(delivered_serial_nos)
+		batch_nos = set(sre_batch_nos) - set(delivered_batch_nos.keys())
 
 		dn1 = make_delivery_note(so.name, kwargs={"for_reserved_stock": True})
 		dn1.save()
 
-		self.assertTrue(dn1.packed_items[1].serial_and_batch_bundle)
+		self.assertTrue(
+			has_bundled_entries(
+				"Delivery Note", dn1.name, dn1.packed_items[1].name, dn1.packed_items[1].warehouse
+			)
+		)
 
-		from erpnext.stock.serial_batch_bundle import get_batches_from_bundle, get_serial_nos
-
-		serial_nos_in_bundle = set(get_serial_nos(dn1.packed_items[1].serial_and_batch_bundle))
-		batches_in_bundle = set(get_batches_from_bundle(dn1.packed_items[1].serial_and_batch_bundle).keys())
+		serial_nos_in_bundle = set(
+			get_serial_nos_for_voucher(
+				"Delivery Note", dn1.name, dn1.packed_items[1].name, dn1.packed_items[1].warehouse
+			)
+		)
+		batches_in_bundle = set(
+			get_batches_for_voucher(
+				"Delivery Note", dn1.name, dn1.packed_items[1].name, dn1.packed_items[1].warehouse
+			).keys()
+		)
 
 		self.assertEqual(serial_nos, serial_nos_in_bundle)
 		self.assertEqual(batch_nos, batches_in_bundle)
@@ -2931,36 +2957,58 @@ class TestSalesOrder(ERPNextTestSuite):
 		si.update_stock = 1
 		si.save()
 
-		self.assertTrue(si.packed_items[1].serial_and_batch_bundle)
+		self.assertTrue(
+			has_bundled_entries(
+				"Sales Invoice", si.name, si.packed_items[1].name, si.packed_items[1].warehouse
+			)
+		)
 
-		from erpnext.stock.serial_batch_bundle import get_batches_from_bundle, get_serial_nos
-
-		serial_nos_in_bundle = get_serial_nos(si.packed_items[1].serial_and_batch_bundle)
-		batches_in_bundle = list(get_batches_from_bundle(si.packed_items[1].serial_and_batch_bundle).keys())
+		serial_nos_in_bundle = get_serial_nos_for_voucher(
+			"Sales Invoice", si.name, si.packed_items[1].name, si.packed_items[1].warehouse
+		)
+		batches_in_bundle = list(
+			get_batches_for_voucher(
+				"Sales Invoice", si.name, si.packed_items[1].name, si.packed_items[1].warehouse
+			).keys()
+		)
 
 		self.assertEqual(sre_serial_nos, serial_nos_in_bundle)
 		self.assertEqual(sre_batch_nos, batches_in_bundle)
 
 		si.items[0].qty = 5
 		si.save()
-		sabb_doc = frappe.get_doc("Serial and Batch Bundle", si.packed_items[1].serial_and_batch_bundle)
-		sabb_doc.entries = sabb_doc.entries[:5]
-		sabb_doc.company = si.company
-		sabb_doc.save()
 		si.submit()
+		si.reload()
 
-		serial_nos = set(sre_serial_nos) - set(get_serial_nos(sabb_doc.name))
-		batch_nos = set(sre_batch_nos) - set(get_batches_from_bundle(sabb_doc.name).keys())
+		delivered_serial_nos = get_serial_nos_for_voucher(
+			"Sales Invoice", si.name, si.packed_items[1].name, si.packed_items[1].warehouse
+		)
+		delivered_batch_nos = get_batches_for_voucher(
+			"Sales Invoice", si.name, si.packed_items[1].name, si.packed_items[1].warehouse
+		)
+
+		serial_nos = set(sre_serial_nos) - set(delivered_serial_nos)
+		batch_nos = set(sre_batch_nos) - set(delivered_batch_nos.keys())
 
 		si1 = make_delivery_note(so.name, kwargs={"for_reserved_stock": True})
 		si1.save()
 
-		self.assertTrue(si1.packed_items[1].serial_and_batch_bundle)
+		self.assertTrue(
+			has_bundled_entries(
+				"Delivery Note", si1.name, si1.packed_items[1].name, si1.packed_items[1].warehouse
+			)
+		)
 
-		from erpnext.stock.serial_batch_bundle import get_batches_from_bundle, get_serial_nos
-
-		serial_nos_in_bundle = set(get_serial_nos(si1.packed_items[1].serial_and_batch_bundle))
-		batches_in_bundle = set(get_batches_from_bundle(si1.packed_items[1].serial_and_batch_bundle).keys())
+		serial_nos_in_bundle = set(
+			get_serial_nos_for_voucher(
+				"Delivery Note", si1.name, si1.packed_items[1].name, si1.packed_items[1].warehouse
+			)
+		)
+		batches_in_bundle = set(
+			get_batches_for_voucher(
+				"Delivery Note", si1.name, si1.packed_items[1].name, si1.packed_items[1].warehouse
+			).keys()
+		)
 
 		self.assertEqual(serial_nos, serial_nos_in_bundle)
 		self.assertEqual(batch_nos, batches_in_bundle)
