@@ -635,6 +635,7 @@ class TestStockReconciliation(ERPNextTestSuite, StockTestMixin):
 			item_code=item.name,
 			warehouse=warehouse,
 			serial_no=["SR-CREATED-SR-NO"],
+			reconcile_all_serial_batch=0,
 			qty=1,
 			do_not_submit=True,
 			rate=100,
@@ -1360,11 +1361,12 @@ class TestStockReconciliation(ERPNextTestSuite, StockTestMixin):
 		)
 
 		sr.reload()
+		reconciled = set(serial_nos[0:5])
+
 		current_entries = get_voucher_entries(
 			sr.doctype, sr.name, sr.items[0].name, warehouse, fields=["serial_no"], is_outward=1
 		)
-		for idx, row in enumerate(current_entries):
-			self.assertEqual(row.serial_no, serial_nos[idx])
+		self.assertEqual({row.serial_no for row in current_entries}, reconciled)
 
 		new_entries = get_voucher_entries(
 			sr.doctype,
@@ -1374,10 +1376,10 @@ class TestStockReconciliation(ERPNextTestSuite, StockTestMixin):
 			fields=["serial_no", "qty", "incoming_rate"],
 			is_outward=0,
 		)
-		for idx, row in enumerate(new_entries):
+		self.assertEqual({row.serial_no for row in new_entries}, reconciled)
+		for row in new_entries:
 			self.assertEqual(row.qty, 1)
 			self.assertAlmostEqual(row.incoming_rate, 1000.00)
-			self.assertEqual(row.serial_no, serial_nos[idx])
 
 	def test_stock_reco_with_legacy_batch(self):
 		from erpnext.stock.doctype.batch.batch import get_batch_qty
@@ -1981,9 +1983,9 @@ class TestStockReconciliation(ERPNextTestSuite, StockTestMixin):
 		batch_qty = get_batch_qty(batch_no, warehouse, item_code)
 		self.assertEqual(batch_qty, 4)
 
-	def test_sabb_cancel_on_stock_reco_cancellation(self):
+	def test_ledger_entries_cancelled_on_stock_reco_cancellation(self):
 		item_code = self.make_item(
-			"Test Item for SABB Cancel on Stock Reco Cancellation",
+			"Test Item for Ledger Cancel on Stock Reco Cancellation",
 			{
 				"is_stock_item": 1,
 				"has_batch_no": 1,
@@ -2280,13 +2282,19 @@ def create_stock_reconciliation(**args):
 	if args.reconcile_all_serial_batch is None:
 		args.reconcile_all_serial_batch = 1
 
+	picks_own_entries = (
+		not args.use_serial_batch_fields
+		and not args.reconcile_all_serial_batch
+		and (args.serial_no or args.batch_no)
+	)
+
 	sr.append(
 		"items",
 		{
 			"item_code": args.item_code or "_Test Item",
 			"warehouse": args.warehouse or "_Test Warehouse - _TC",
 			"qty": args.qty,
-			"reconcile_all_serial_batch": args.reconcile_all_serial_batch,
+			"reconcile_all_serial_batch": 1 if picks_own_entries else args.reconcile_all_serial_batch,
 			"valuation_rate": args.rate,
 			"serial_no": args.serial_no if args.use_serial_batch_fields else None,
 			"batch_no": args.batch_no if args.use_serial_batch_fields else None,
@@ -2296,6 +2304,9 @@ def create_stock_reconciliation(**args):
 
 	if not args.do_not_save:
 		sr.insert()
+		if picks_own_entries:
+			set_new_state_ledger_entries(sr, args)
+
 		try:
 			if not args.do_not_submit:
 				sr.submit()
@@ -2305,6 +2316,44 @@ def create_stock_reconciliation(**args):
 		sr.load_from_db()
 
 	return sr
+
+
+def set_new_state_ledger_entries(sr, args):
+	"""Stands in for the inline Serial / Batch editor: writes the target composition as draft
+	Stock Location Ledger rows (is_outward=0) against the saved row, then unchecks
+	reconcile_all_serial_batch so the reconciliation scopes itself to just that composition."""
+	from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
+	from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
+		upsert_draft_ledger_entries,
+	)
+	from erpnext.stock.serial_batch_bundle import combine_datetime
+
+	row = sr.items[0]
+	if args.serial_no:
+		serial_nos = args.serial_no if isinstance(args.serial_no, list) else get_serial_nos(args.serial_no)
+		entries = [{"serial_no": serial_no, "qty": 1} for serial_no in serial_nos]
+	else:
+		entries = [{"batch_no": args.batch_no, "qty": flt(args.qty)}]
+
+	upsert_draft_ledger_entries(
+		entries,
+		voucher_type=sr.doctype,
+		voucher_no=sr.name,
+		voucher_detail_no=row.name,
+		warehouse=row.warehouse,
+		item_code=row.item_code,
+		company=sr.company,
+		posting_datetime=combine_datetime(sr.posting_date, sr.posting_time),
+		is_outward=0,
+	)
+
+	row.db_set(
+		{
+			"reconcile_all_serial_batch": 0,
+			"qty": sum(flt(entry["qty"]) for entry in entries),
+		}
+	)
+	sr.reload()
 
 
 def set_valuation_method(item_code, valuation_method):
