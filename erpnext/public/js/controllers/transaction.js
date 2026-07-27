@@ -212,20 +212,6 @@ erpnext.TransactionController = class TransactionController extends erpnext.taxe
 			},
 		});
 
-		if (this.frm.fields_dict["items"].grid.get_field("serial_and_batch_bundle")) {
-			this.frm.set_query("serial_and_batch_bundle", "items", function (doc, cdt, cdn) {
-				let item_row = locals[cdt][cdn];
-				return {
-					filters: {
-						item_code: item_row.item_code,
-						voucher_type: doc.doctype,
-						voucher_no: ["in", [doc.name, ""]],
-						is_cancelled: 0,
-					},
-				};
-			});
-		}
-
 		if (this.frm.fields_dict["items"].grid.get_field("batch_no")) {
 			this.frm.set_query("batch_no", "items", function (doc, cdt, cdn) {
 				return me.set_query_for_batch(doc, cdt, cdn);
@@ -854,7 +840,6 @@ erpnext.TransactionController = class TransactionController extends erpnext.taxe
 							child_doctype: item.doctype,
 							child_docname: item.name,
 							use_serial_batch_fields: item.use_serial_batch_fields,
-							serial_and_batch_bundle: item.serial_and_batch_bundle,
 						},
 					},
 
@@ -3405,7 +3390,6 @@ erpnext.show_serial_batch_selector = function (frm, item_row, callback, on_close
 	new erpnext.SerialBatchPackageSelector(frm, item_row, (r) => {
 		if (r) {
 			let update_values = {
-				serial_and_batch_bundle: r.name,
 				qty: Math.abs(r.total_qty),
 			};
 

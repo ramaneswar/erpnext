@@ -34,7 +34,7 @@ class StockSettings(Document):
 		allow_to_edit_stock_uom_qty_for_stock_entry: DF.Check
 		allow_to_make_quality_inspection_after_purchase_or_delivery: DF.Check
 		allow_uom_with_conversion_rate_defined_in_item: DF.Check
-		auto_create_serial_and_batch_bundle_for_outward: DF.Check
+		auto_create_serial_batch_entries_for_outward: DF.Check
 		auto_indent: DF.Check
 		auto_insert_price_list_rate_if_missing: DF.Check
 		auto_reserve_serial_and_batch: DF.Check
@@ -43,7 +43,7 @@ class StockSettings(Document):
 		clean_description_html: DF.Check
 		default_warehouse: DF.Link | None
 		disable_serial_no_and_batch_selector: DF.Check
-		do_not_update_serial_batch_on_creation_of_auto_bundle: DF.Check
+		do_not_update_serial_batch_on_auto_creation: DF.Check
 		do_not_use_batchwise_valuation: DF.Check
 		enable_serial_and_batch_no_for_item: DF.Check
 		enable_stock_reservation: DF.Check

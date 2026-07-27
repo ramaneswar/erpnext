@@ -67,10 +67,10 @@ class SerialBatchBundle:
 			setattr(self, key, value)
 
 		self.set_item_details()
-		self.process_serial_and_batch_bundle()
+		self.process_serial_batch_ledgers()
 		self.post_process()
 
-	def process_serial_and_batch_bundle(self):
+	def process_serial_batch_ledgers(self):
 		if self.item_details.has_serial_no:
 			self.process_serial_no()
 		elif self.item_details.has_batch_no:
@@ -164,10 +164,8 @@ class SerialBatchBundle:
 				msg += f". If you want auto pick batch bundle, then kindly set Batch Number Series in Item {self.item_code}"
 
 		elif self.sle.actual_qty < 0:
-			if not frappe.get_single_value(
-				"Stock Settings", "auto_create_serial_and_batch_bundle_for_outward"
-			):
-				msg += ". If you want auto pick serial/batch bundle, then kindly enable 'Auto Create Serial and Batch Bundle' in Stock Settings."
+			if not frappe.get_single_value("Stock Settings", "auto_create_serial_batch_entries_for_outward"):
+				msg += ". If you want to auto pick serial/batch entries, then kindly enable 'Auto create Serial / Batch entries for outward' in Stock Settings."
 
 		if msg:
 			error_msg = (
@@ -177,10 +175,8 @@ class SerialBatchBundle:
 			frappe.throw(_(error_msg))
 
 	def apply_ledger_entries(self, entries):
-		"""Sibling of the old set_serial_and_batch_bundle: composition is already persisted to
-		Stock Location Ledger by make_location_ledger_entries, so there's no bundle name left to
-		write back anywhere - only the auto-created flag and the display fields on the child row
-		still need updating."""
+		"""Composition is already persisted to Stock Location Ledger by make_location_ledger_entries -
+		only the auto-created flag and the display fields on the child row still need updating."""
 		self.sle.auto_created_serial_batch = 1
 		self.sle.db_set({"auto_created_serial_batch": 1})
 
@@ -208,9 +204,7 @@ class SerialBatchBundle:
 			values_to_update["basic_rate"] = basic_rate
 			values_to_update["valuation_rate"] = basic_rate + additional_cost
 
-		if not frappe.get_single_value(
-			"Stock Settings", "do_not_update_serial_batch_on_creation_of_auto_bundle"
-		):
+		if not frappe.get_single_value("Stock Settings", "do_not_update_serial_batch_on_auto_creation"):
 			serial_nos = [d["serial_no"] for d in entries if d.get("serial_no")]
 			batch_nos = list(dict.fromkeys(d["batch_no"] for d in entries if d.get("batch_no")))
 			if serial_nos:
@@ -290,9 +284,7 @@ class SerialBatchBundle:
 			and (
 				(self.item_details.create_new_batch and self.sle.actual_qty > 0)
 				or (
-					frappe.get_single_value(
-						"Stock Settings", "auto_create_serial_and_batch_bundle_for_outward"
-					)
+					frappe.get_single_value("Stock Settings", "auto_create_serial_batch_entries_for_outward")
 					and self.sle.actual_qty < 0
 				)
 			)
@@ -1247,8 +1239,8 @@ class SerialBatchCreation:
 			frappe.db.bulk_insert("Serial No", fields=fields, values=set(serial_nos_details))
 
 	def build_entry_rows(self):
-		"""Turns the resolved serial_nos/batches into plain row dicts (idx-ordered, same shape
-		a Serial and Batch Entry child row would have)."""
+		"""Turns the resolved serial_nos/batches into plain row dicts (idx-ordered), shaped for
+		insertion into Stock Location Ledger."""
 		incoming_rate = self.get("incoming_rate")
 
 		standard_rate = self.get_standard_cost_rate()
@@ -1322,11 +1314,9 @@ class SerialBatchCreation:
 		frappe.throw(_(message), exception, title=_("Error"))
 
 	def validate_entries(self, entries):
-		"""Runs the same validation/valuation chain a Serial and Batch Bundle document's own
-		validate() used to run, minus everything gated behind docstatus == 1 - these entries
-		are never inserted, let alone submitted, so those branches never ran even when this
-		lived on the Document. validate_serial_nos_duplicate/check_future_entries_exists cover
-		that gap separately, called directly by validate_ledger_promotion()."""
+		"""Validation/valuation chain run before entries are written to Stock Location Ledger.
+		Duplicate-serial and future-entry checks are deliberately not part of this - they run at
+		promotion time instead, via validate_ledger_promotion()."""
 		if not frappe.db.get_single_value("Stock Settings", "enable_serial_and_batch_no_for_item"):
 			frappe.throw(
 				_(
@@ -1649,8 +1639,7 @@ class SerialBatchCreation:
 
 	def get_valuation_rate_for_return_entry(self, return_against):
 		"""Returns the original transaction's incoming rate per serial no / batch, read
-		straight from Stock Ledger Entry (the running per-voucher ledger keeps this correct
-		regardless of whether the line was ever backed by a Serial and Batch Bundle)."""
+		straight from Stock Ledger Entry."""
 		from erpnext.controllers.sales_and_purchase_return import get_warehouses_for_return
 		from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
 
@@ -1877,9 +1866,8 @@ class SerialBatchCreation:
 					row[field] = value
 
 	def validate_serial_nos_duplicate(self, entries):
-		"""Mirrors what a Serial and Batch Bundle's own submission used to guard against
-		(inwarding the same serial no twice) - called directly by validate_ledger_promotion()
-		since SLL-native entries never submit a document of their own to trigger this."""
+		"""Guards against inwarding the same serial no twice. Called from
+		validate_ledger_promotion(), when the ledger entries are promoted on voucher submit."""
 		if self.voucher_type in ["POS Invoice", "Pick List"]:
 			return
 
@@ -2340,7 +2328,7 @@ def get_serial_no_reservation(item_code: str, serial_no: str, warehouse: str) ->
 	return result[0] if result else None
 
 
-# --- Relocated from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle ---
+# --- Serial / batch entry utilities shared by the pickers and the inline editor ---
 
 
 @frappe.whitelist()
@@ -2353,7 +2341,7 @@ def download_blank_csv_template(content: str | list):
 	csv_data.append([])
 	csv_data.append([])
 
-	filename = "serial_and_batch_bundle"
+	filename = "serial_and_batch_entries"
 	build_csv_response(csv_data, filename)
 
 
@@ -3424,8 +3412,7 @@ def get_available_batches(kwargs):
 
 def get_picked_batches(kwargs) -> dict[str, dict]:
 	"""Batch qty already reserved by other open Pick Lists (status != Completed) - so the same
-	stock isn't offered again to a second pick. Reads Stock Location Ledger directly since Pick
-	List has been SLL-native since Phase 2 and never creates a Serial and Batch Bundle."""
+	stock isn't offered again to a second pick. Reads Stock Location Ledger directly."""
 	picked_batches = frappe._dict()
 
 	table = frappe.qb.DocType("Stock Location Ledger")

@@ -2840,9 +2840,7 @@ class TestPurchaseReceipt(ERPNextTestSuite):
 			create_stock_reconciliation,
 		)
 
-		frappe.db.set_single_value(
-			"Stock Settings", "do_not_update_serial_batch_on_creation_of_auto_bundle", 0
-		)
+		frappe.db.set_single_value("Stock Settings", "do_not_update_serial_batch_on_auto_creation", 0)
 
 		item_code = make_item(
 			"_Test Use Serial Fields Item Serial Item",
@@ -2937,9 +2935,7 @@ class TestPurchaseReceipt(ERPNextTestSuite):
 			serial_no_status = frappe.db.get_value("Serial No", sn, "status")
 			self.assertNotEqual(serial_no_status, "Active")
 
-		frappe.db.set_single_value(
-			"Stock Settings", "do_not_update_serial_batch_on_creation_of_auto_bundle", 1
-		)
+		frappe.db.set_single_value("Stock Settings", "do_not_update_serial_batch_on_auto_creation", 1)
 
 	def test_sle_qty_after_transaction(self):
 		item = make_item(
@@ -3040,9 +3036,7 @@ class TestPurchaseReceipt(ERPNextTestSuite):
 			},
 		).name
 
-		frappe.db.set_single_value(
-			"Stock Settings", "do_not_update_serial_batch_on_creation_of_auto_bundle", 0
-		)
+		frappe.db.set_single_value("Stock Settings", "do_not_update_serial_batch_on_auto_creation", 0)
 
 		pr = make_purchase_receipt(
 			item_code=item_code,
@@ -3059,9 +3053,7 @@ class TestPurchaseReceipt(ERPNextTestSuite):
 		)
 		self.assertEqual(pr.items[0].batch_no, batch_no)
 
-		frappe.db.set_single_value(
-			"Stock Settings", "do_not_update_serial_batch_on_creation_of_auto_bundle", 1
-		)
+		frappe.db.set_single_value("Stock Settings", "do_not_update_serial_batch_on_auto_creation", 1)
 
 	def test_pr_billed_amount_against_return_entry(self):
 		from erpnext.accounts.doctype.purchase_invoice.mapper import make_debit_note
@@ -4265,7 +4257,7 @@ class TestPurchaseReceipt(ERPNextTestSuite):
 		from erpnext.stock.doctype.delivery_note.test_delivery_note import create_delivery_note
 
 		frappe.db.set_single_value("Stock Settings", "use_serial_batch_fields", 1)
-		frappe.db.set_single_value("Stock Settings", "auto_create_serial_and_batch_bundle_for_outward", 0)
+		frappe.db.set_single_value("Stock Settings", "auto_create_serial_batch_entries_for_outward", 0)
 
 		prepare_data_for_internal_transfer()
 
@@ -4394,7 +4386,7 @@ class TestPurchaseReceipt(ERPNextTestSuite):
 
 		inter_transfer_pr.cancel()
 		inter_transfer_dn.cancel()
-		frappe.db.set_single_value("Stock Settings", "auto_create_serial_and_batch_bundle_for_outward", 1)
+		frappe.db.set_single_value("Stock Settings", "auto_create_serial_batch_entries_for_outward", 1)
 
 	def test_sles_with_same_posting_datetime_and_creation(self):
 		from erpnext.stock.doctype.stock_entry.test_stock_entry import make_stock_entry
@@ -6643,30 +6635,6 @@ def make_purchase_receipt(**args):
 	item_code = args.item or args.item_code or "_Test Item"
 	uom = args.uom or frappe.db.get_value("Item", item_code, "stock_uom") or "_Test UOM"
 
-	bundle_id = None
-	if not args.use_serial_batch_fields and (args.get("batch_no") or args.get("serial_no")):
-		batches = {}
-		if args.get("batch_no"):
-			batches = frappe._dict({args.batch_no: qty})
-
-		serial_nos = args.get("serial_no") or []
-
-		bundle_id = make_serial_batch_bundle(
-			frappe._dict(
-				{
-					"item_code": item_code,
-					"warehouse": args.warehouse or "_Test Warehouse - _TC",
-					"qty": qty,
-					"batches": batches,
-					"voucher_type": "Purchase Receipt",
-					"serial_nos": serial_nos,
-					"posting_date": args.posting_date or today(),
-					"posting_time": args.posting_time,
-					"do_not_submit": 1,
-				}
-			)
-		).name
-
 	pr.append(
 		"items",
 		{
@@ -6681,7 +6649,6 @@ def make_purchase_receipt(**args):
 			"rate": args.rate if args.rate is not None else 50,
 			"conversion_factor": args.conversion_factor or 1.0,
 			"stock_qty": flt(qty) * (flt(args.conversion_factor) or 1.0),
-			"serial_and_batch_bundle": bundle_id,
 			"stock_uom": args.stock_uom or "_Test UOM",
 			"uom": uom,
 			"cost_center": args.cost_center or frappe.get_cached_value("Company", pr.company, "cost_center"),

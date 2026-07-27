@@ -12,7 +12,7 @@ from .stock_entry_base import BaseStockEntry
 
 
 class StockEntrySABB(BaseStockEntry):
-	def make_serial_and_batch_bundle_for_outward(self):
+	def make_serial_batch_ledgers_for_outward(self):
 		serial_or_batch_items = get_serial_or_batch_items(self.doc.items)
 		if not serial_or_batch_items:
 			return
@@ -41,7 +41,7 @@ class StockEntrySABB(BaseStockEntry):
 
 		has_entries = has_bundled_entries(self.doc.doctype, self.doc.name, row.name, row.s_warehouse)
 		if not has_entries and not frappe.get_single_value(
-			"Stock Settings", "auto_create_serial_and_batch_bundle_for_outward"
+			"Stock Settings", "auto_create_serial_batch_entries_for_outward"
 		):
 			return None
 

@@ -408,7 +408,7 @@ class AccountsController(TransactionBase):
 
 		self._remove_references_in_repost_doctypes()
 		self._remove_references_in_unreconcile()
-		self.remove_serial_and_batch_bundle()
+		self.remove_auto_created_batches()
 		delete_non_submitted_ledgers_for_voucher(self.doctype, self.name)
 
 		# delete sl and gl entries on deletion of transaction
@@ -437,7 +437,7 @@ class AccountsController(TransactionBase):
 
 			self._remove_advance_payment_ledger_entries()
 
-	def remove_serial_and_batch_bundle(self):
+	def remove_auto_created_batches(self):
 		batches = frappe.get_all(
 			"Batch", filters={"reference_doctype": self.doctype, "reference_name": self.name}
 		)

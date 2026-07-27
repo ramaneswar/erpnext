@@ -18,9 +18,9 @@ from erpnext.tests.utils import ERPNextTestSuite
 
 
 class TestSerialBatchBundleLogic(ERPNextTestSuite):
-	"""Pure helpers and in-memory validation logic from erpnext.stock.serial_batch_bundle -
-	the module that replaced the Serial and Batch Bundle doctype as the home for this code
-	once bundle documents stopped being created (see stock-location-ledger-redesign)."""
+	"""Pure helpers and in-memory validation logic from erpnext.stock.serial_batch_bundle,
+	which resolves and validates serial/batch composition before it is written to Stock
+	Location Ledger."""
 
 	def make_creation(self, **overrides):
 		kwargs = {

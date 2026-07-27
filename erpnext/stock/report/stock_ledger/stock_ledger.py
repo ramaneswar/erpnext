@@ -498,7 +498,7 @@ def get_stock_ledger_entries(filters, items):
 			query = query.where(sle[field] == filters.get(field))
 
 	if filters.get("batch_no"):
-		detail_nos = get_serial_and_batch_bundles(filters)
+		detail_nos = get_serial_batch_voucher_detail_nos(filters)
 
 		if detail_nos:
 			query = query.where((sle.voucher_detail_no.isin(detail_nos)) | (sle.batch_no == filters.batch_no))
@@ -510,7 +510,7 @@ def get_stock_ledger_entries(filters, items):
 	return query.run(as_dict=True)
 
 
-def get_serial_and_batch_bundles(filters):
+def get_serial_batch_voucher_detail_nos(filters):
 	sll = frappe.qb.DocType("Stock Location Ledger")
 
 	query = (

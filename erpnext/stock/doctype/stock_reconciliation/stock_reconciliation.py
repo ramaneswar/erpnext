@@ -77,8 +77,8 @@ class StockReconciliation(StockController):
 		if not self.cost_center:
 			self.cost_center = frappe.get_cached_value("Company", self.company, "cost_center")
 		self.validate_posting_time()
-		self.set_current_serial_and_batch_bundle()
-		self.set_new_serial_and_batch_bundle()
+		self.set_current_serial_batch_ledgers()
+		self.set_new_serial_batch_ledgers()
 		self.remove_items_with_no_change()
 		self.validate_data()
 		self.change_row_indexes()
@@ -267,10 +267,10 @@ class StockReconciliation(StockController):
 			return 0.0
 		return sum(abs(flt(e.get("qty"))) * flt(e.get("incoming_rate")) for e in entries) / total_qty
 
-	def set_current_serial_and_batch_bundle(self, voucher_detail_no=None, save=False) -> None:
+	def set_current_serial_batch_ledgers(self, voucher_detail_no=None, save=False) -> None:
 		"""Set current Stock Location Ledger entries (is_outward=1) for each item - what's already
 		in the warehouse before this reconciliation. The "new" (target) state lives in the same
-		voucher_detail_no as the is_outward=0 leg (set_new_serial_and_batch_bundle)."""
+		voucher_detail_no as the is_outward=0 leg (set_new_serial_batch_ledgers)."""
 		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
 			get_voucher_entries,
 			has_bundled_entries,
@@ -431,7 +431,7 @@ class StockReconciliation(StockController):
 			if not item.valuation_rate:
 				item.valuation_rate = item.current_valuation_rate
 
-	def set_new_serial_and_batch_bundle(self):
+	def set_new_serial_batch_ledgers(self):
 		"""Set new (target) Stock Location Ledger entries (is_outward=0) for each item. When the
 		user hasn't picked a different composition (the common reconcile_all_serial_batch case),
 		this duplicates the current (is_outward=1) entries flipped to inward - reconciling to the

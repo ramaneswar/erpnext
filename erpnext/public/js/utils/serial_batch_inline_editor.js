@@ -909,7 +909,7 @@ erpnext.stock.SerialBatchInlineEditor = class SerialBatchInlineEditor {
 			frappe.model.set_value(this.cdt, this.cdn, this.qty_field, this.server_total_qty);
 			frappe.show_alert({
 				message: __(
-					"Qty updated to {0} to match the Serial and Batch Bundle. Please save the document.",
+					"Qty updated to {0} to match the serial / batch entries. Please save the document.",
 					[this.server_total_qty]
 				),
 				indicator: "orange",
@@ -1364,9 +1364,7 @@ erpnext.stock.toggle_legacy_bundle_fields = function (grid_form, editor_active) 
 	let legacy_fields = [
 		"add_serial_batch_bundle",
 		"pick_serial_and_batch",
-		"serial_and_batch_bundle",
 		"add_serial_batch_for_rejected_qty",
-		"rejected_serial_and_batch_bundle",
 	];
 
 	for (let fieldname of legacy_fields) {

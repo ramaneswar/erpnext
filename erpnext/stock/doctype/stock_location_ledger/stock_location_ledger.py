@@ -194,7 +194,7 @@ def upsert_draft_ledger_entries(
 	posting_datetime=None,
 	is_outward=None,
 ):
-	"""Direct-to-SLL replacement for creating/updating a draft Serial and Batch Bundle: persists
+	"""Creates/updates draft Stock Location Ledger rows directly: persists
 	the given (serial_no/batch_no/qty) composition as draft (docstatus=0) Stock Location Ledger
 	rows, keyed by the voucher tuple, with no bundle document involved at any point. Rate fields
 	are left at whatever the caller supplies (usually 0/unset) - the existing valuation pass at
@@ -372,7 +372,7 @@ def get_return_against(voucher_type, voucher_no):
 
 
 def resolve_bundle_valuation(sle, prev_sle=None, is_outward=None):
-	"""SLL-native replacement for Serial and Batch Bundle.set_incoming_rate/calculate_qty_and_amount:
+	"""Resolves incoming rate and qty/amount for a voucher's serial / batch entries:
 	corrects each entry's incoming_rate/stock_value_difference/stock_queue in place on the Stock
 	Location Ledger rows already created for this voucher (creation now always runs before
 	valuation, so this works identically for the current posting and for a later repost), then
@@ -672,7 +672,7 @@ def get_voucher_entries(
 def get_ledgers_from_stock_location_ledger(**kwargs) -> list:
 	"""SLL-native sibling of get_ledgers_from_serial_batch_bundle: same kwarg-filtering
 	convention (any Stock Location Ledger column, plus posting_datetime as a >= bound),
-	sourced from the flat ledger directly instead of a Serial and Batch Bundle join."""
+	sourced from the flat ledger directly."""
 	table = frappe.qb.DocType("Stock Location Ledger")
 
 	query = (

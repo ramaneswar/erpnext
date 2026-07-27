@@ -846,7 +846,7 @@ class TestPickList(ERPNextTestSuite):
 		)
 
 	@ERPNextTestSuite.change_settings("Stock Settings", {"use_serial_batch_fields": 0})
-	def test_sales_invoice_from_pick_list_copies_serial_and_batch_bundle(self):
+	def test_sales_invoice_from_pick_list_copies_serial_and_batch_nos(self):
 		frappe.db.set_single_value("Stock Settings", "use_serial_batch_fields", 0)
 
 		warehouse = "_Test Warehouse - _TC"

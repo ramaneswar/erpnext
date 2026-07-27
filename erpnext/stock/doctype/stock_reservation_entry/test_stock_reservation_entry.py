@@ -181,7 +181,7 @@ class TestStockReservationEntry(ERPNextTestSuite):
 			"enable_stock_reservation": 1,
 			"auto_reserve_serial_and_batch": 0,
 			"pick_serial_and_batch_based_on": "FIFO",
-			"auto_create_serial_and_batch_bundle_for_outward": 1,
+			"auto_create_serial_batch_entries_for_outward": 1,
 		},
 	)
 	def test_stock_reservation_against_sales_order(self) -> None:
@@ -497,8 +497,8 @@ class TestStockReservationEntry(ERPNextTestSuite):
 	)
 	def test_serial_and_batch_reserved_stock_delivery_and_cancel(self) -> None:
 		# Regression: delivering a serial/batch reserved Sales Order used to crash with
-		# "Serial and Batch Bundle None not found" when the delivered serial/batch was carried in the
-		# row's serial_no/batch_no fields (use_serial_batch_fields) rather than a bundle. Delivery
+		# a missing-ledger lookup when the delivered serial/batch was carried in the row's
+		# serial_no/batch_no fields (use_serial_batch_fields). Delivery
 		# must mark the reservation delivered, and cancelling the Delivery Note must restore it.
 		items_details = create_items()
 		create_material_receipt(items_details, self.warehouse, qty=10)

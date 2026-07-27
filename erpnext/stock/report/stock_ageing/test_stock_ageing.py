@@ -253,11 +253,11 @@ class TestStockAgeing(ERPNextTestSuite):
 		self.assertEqual(queue[1][0], 10.0)
 
 	def test_item_filter_supports_multi_select_values(self):
-		bundle = frappe.qb.DocType("Serial and Batch Bundle")
-		query = frappe.qb.from_(bundle).select(bundle.name)
+		ledger = frappe.qb.DocType("Stock Location Ledger")
+		query = frappe.qb.from_(ledger).select(ledger.name)
 
 		filtered_query = FIFOSlots(frappe._dict(item_code=["Item A"]), [])._apply_filter(
-			query, bundle, "item_code"
+			query, ledger, "item_code"
 		)
 
 		sql = filtered_query.get_sql()
@@ -355,7 +355,6 @@ class TestStockAgeing(ERPNextTestSuite):
 				has_batch_no=False,
 				serial_no=None,
 				batch_no=None,
-				serial_and_batch_bundle=None,
 			)
 
 		filters = frappe._dict(company="_Test Company", to_date="2026-02-15", ranges=["30", "60", "90"])
@@ -1880,7 +1879,6 @@ class TestStockAgeing(ERPNextTestSuite):
 				has_serial_no=False,
 				serial_no=None,
 				batch_no=None,
-				serial_and_batch_bundle="SABB-00001294",
 			),
 		]
 

@@ -1338,20 +1338,11 @@ def make_stock_transfer_entry(**args):
 					break
 
 		if not row.get("use_serial_batch_fields") and (serial_nos or batches):
-			item["serial_and_batch_bundle"] = make_serial_batch_bundle(
-				frappe._dict(
-					{
-						"item_code": row.item_code,
-						"warehouse": row.warehouse or "_Test Warehouse - _TC",
-						"qty": (row.qty or 1) * -1,
-						"batches": batches,
-						"serial_nos": serial_nos,
-						"voucher_type": "Delivery Note",
-						"type_of_transaction": "Outward",
-						"do_not_submit": True,
-					}
-				)
-			).name
+			item["use_serial_batch_fields"] = 1
+			if serial_nos:
+				item["serial_no"] = "\n".join(serial_nos)
+			if batches:
+				item["batch_no"] = next(iter(batches))
 
 		if serial_nos and row.get("use_serial_batch_fields"):
 			item["serial_no"] = "\n".join(serial_nos)

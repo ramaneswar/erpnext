@@ -479,7 +479,7 @@ $.extend(erpnext.utils, {
 		}
 	},
 
-	pick_serial_and_batch_bundle(frm, cdt, cdn, type_of_transaction, warehouse_field) {
+	pick_serial_and_batch_entries(frm, cdt, cdn, type_of_transaction, warehouse_field) {
 		let item_row = frappe.get_doc(cdt, cdn);
 		item_row.type_of_transaction = type_of_transaction;
 

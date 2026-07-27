@@ -1878,22 +1878,8 @@ class TestSalesInvoice(ERPNextTestSuite):
 		si.get("items")[0].item_code = "_Test Serialized Item With Series"
 		si.get("items")[0].qty = 1
 		si.get("items")[0].warehouse = se.get("items")[0].t_warehouse
-		si.get("items")[0].serial_and_batch_bundle = make_serial_batch_bundle(
-			frappe._dict(
-				{
-					"item_code": si.get("items")[0].item_code,
-					"warehouse": si.get("items")[0].warehouse,
-					"company": si.company,
-					"qty": 1,
-					"voucher_type": "Stock Entry",
-					"serial_nos": [serial_nos[0]],
-					"posting_date": si.posting_date,
-					"posting_time": si.posting_time,
-					"type_of_transaction": "Outward",
-					"do_not_submit": True,
-				}
-			)
-		).name
+		si.get("items")[0].serial_no = serial_nos[0]
+		si.get("items")[0].use_serial_batch_fields = 1
 
 		si.insert()
 		si.submit()
@@ -5638,33 +5624,6 @@ def create_sales_invoice(**args):
 			pos_profile.save()
 		si.pos_profile = args.pos_profile or pos_profile.name
 
-	bundle_id = None
-	if si.update_stock and (args.get("batch_no") or args.get("serial_no")):
-		batches = {}
-		qty = args.qty if args.qty is not None else 1
-		item_code = args.item or args.item_code or "_Test Item"
-		if args.get("batch_no"):
-			batches = frappe._dict({args.batch_no: qty})
-
-		serial_nos = args.get("serial_no") or []
-
-		bundle_id = make_serial_batch_bundle(
-			frappe._dict(
-				{
-					"item_code": item_code,
-					"warehouse": args.warehouse or "_Test Warehouse - _TC",
-					"qty": qty,
-					"batches": batches,
-					"voucher_type": "Sales Invoice",
-					"serial_nos": serial_nos,
-					"type_of_transaction": "Outward" if not args.is_return else "Inward",
-					"posting_date": si.posting_date or today(),
-					"posting_time": si.posting_time,
-					"do_not_submit": True,
-				}
-			)
-		).name
-
 	si.append(
 		"items",
 		{
@@ -5686,7 +5645,6 @@ def create_sales_invoice(**args):
 			"cost_center": args.cost_center or "_Test Cost Center - _TC",
 			"conversion_factor": args.get("conversion_factor", 1),
 			"incoming_rate": args.incoming_rate or 0,
-			"serial_and_batch_bundle": bundle_id,
 			"allow_zero_valuation_rate": args.allow_zero_valuation_rate or 0,
 			"use_serial_batch_fields": args.use_serial_batch_fields or 0,
 		},

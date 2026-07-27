@@ -355,7 +355,7 @@ class SellingController(StockController):
 			if self.has_product_bundle(d.item_code):
 				for p in self.get("packed_items"):
 					if p.parent_detail_docname == d.name and p.parent_item == d.item_code:
-						get_serial_and_batch_bundle(p, self, d)
+						make_serial_batch_ledgers_for_packed_item(p, self, d)
 						# the packing details table's qty is already multiplied with parent's qty
 						il.append(
 							frappe._dict(
@@ -965,9 +965,9 @@ class SellingController(StockController):
 
 					qty_can_be_deliver = 0
 					if sre_doc.reservation_based_on == "Serial and Batch":
-						# Delivered serial/batch may live in a Serial and Batch Bundle or directly in the
-						# row's serial_no/batch_no fields (use_serial_batch_fields). Read from whichever is
-						# present so this never crashes on a missing bundle.
+						# Delivered serial/batch may live in Stock Location Ledger or directly in the
+						# row's serial_no/batch_no fields (use_serial_batch_fields). Read from whichever
+						# is present so this never crashes on a row with no ledger entries.
 						(
 							delivered_serial_nos,
 							delivered_batch_qty,
@@ -1084,7 +1084,7 @@ class SellingController(StockController):
 
 					qty_to_undelivered -= qty_can_be_undelivered
 
-	def set_serial_and_batch_bundle_from_pick_list(self):
+	def set_serial_batch_ledgers_from_pick_list(self):
 		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
 			get_voucher_entries,
 			has_bundled_entries,
@@ -1142,7 +1142,7 @@ def set_default_income_account_for_item(obj):
 			set_item_default(d.item_code, obj.company, "income_account", income_account)
 
 
-def get_serial_and_batch_bundle(child, parent, delivery_note_child=None):
+def make_serial_batch_ledgers_for_packed_item(child, parent, delivery_note_child=None):
 	from erpnext.stock.serial_batch_bundle import SerialBatchCreation
 
 	if parent.get("is_return") and parent.get("packed_items"):
@@ -1151,7 +1151,7 @@ def get_serial_and_batch_bundle(child, parent, delivery_note_child=None):
 	if child.get("use_serial_batch_fields"):
 		return
 
-	if not frappe.get_single_value("Stock Settings", "auto_create_serial_and_batch_bundle_for_outward"):
+	if not frappe.get_single_value("Stock Settings", "auto_create_serial_batch_entries_for_outward"):
 		return
 
 	item_details = frappe.db.get_value("Item", child.item_code, ["has_serial_no", "has_batch_no"], as_dict=1)

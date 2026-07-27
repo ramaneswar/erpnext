@@ -2277,31 +2277,6 @@ def create_stock_reconciliation(**args):
 		or frappe.get_cached_value("Cost Center", filters={"is_group": 0, "company": sr.company})
 	)
 
-	bundle_id = None
-	if not args.use_serial_batch_fields and (args.batch_no or args.serial_no) and args.qty:
-		batches = frappe._dict({})
-		if args.batch_no:
-			batches[args.batch_no] = args.qty
-
-		bundle_id = make_serial_batch_bundle(
-			frappe._dict(
-				{
-					"item_code": args.item_code or "_Test Item",
-					"warehouse": args.warehouse or "_Test Warehouse - _TC",
-					"qty": args.qty,
-					"voucher_type": "Stock Reconciliation",
-					"batches": batches,
-					"rate": args.rate,
-					"serial_nos": args.serial_no,
-					"posting_date": sr.posting_date,
-					"posting_time": sr.posting_time,
-					"type_of_transaction": "Inward" if args.qty > 0 else "Outward",
-					"company": args.company or "_Test Company",
-					"do_not_submit": True,
-				}
-			)
-		).name
-
 	if args.reconcile_all_serial_batch is None:
 		args.reconcile_all_serial_batch = 1
 
@@ -2315,7 +2290,6 @@ def create_stock_reconciliation(**args):
 			"valuation_rate": args.rate,
 			"serial_no": args.serial_no if args.use_serial_batch_fields else None,
 			"batch_no": args.batch_no if args.use_serial_batch_fields else None,
-			"serial_and_batch_bundle": bundle_id,
 			"use_serial_batch_fields": args.use_serial_batch_fields,
 		},
 	)

@@ -148,7 +148,7 @@ def get_item_details(
 
 	out.update(data)
 
-	if frappe.get_single_value("Stock Settings", "auto_create_serial_and_batch_bundle_for_outward") and (
+	if frappe.get_single_value("Stock Settings", "auto_create_serial_batch_entries_for_outward") and (
 		ctx.get("use_serial_batch_fields") or ctx.get("doctype") == "POS Invoice"
 	):
 		update_stock(ctx, out, doc)

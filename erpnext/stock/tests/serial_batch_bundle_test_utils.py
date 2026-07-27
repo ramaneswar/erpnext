@@ -2,9 +2,7 @@
 # See license.txt
 
 """Shared test-only helpers for constructing serial/batch composition in fixtures, used across
-many doctypes' test suites. Historically lived in the Serial and Batch Bundle doctype's own test
-file and created real bundle documents; kept alive here (independent of any doctype) now that
-nothing in the app creates one - see stock-location-ledger-redesign."""
+many doctypes' test suites."""
 
 import frappe
 from frappe.utils import flt, nowtime
@@ -12,22 +10,11 @@ from frappe.utils import flt, nowtime
 from erpnext.stock.serial_batch_bundle import SerialBatchCreation, combine_datetime
 
 
-def get_batch_from_bundle(bundle):
-	return None
-
-
-def get_serial_nos_from_bundle(bundle):
-	return []
-
-
 def make_serial_batch_bundle(kwargs):
-	"""Test-only helper. Historically created a real, saved (and usually submitted) Serial and
-	Batch Bundle document via SerialBatchCreation.make_serial_and_batch_bundle() - now that
-	nothing creates real bundle documents, do_not_save=True callers still get the raw
-	SerialBatchCreation object back (unchanged), while the default path runs the same
-	resolve+validate chain (so duplicate/future-entry/etc validation errors still raise the
-	same way) and returns a lightweight stand-in with no bundle name - a document is never
-	inserted, so there's nothing to link to."""
+	"""Test-only helper. do_not_save=True callers get the raw SerialBatchCreation object back;
+	the default path runs the resolve+validate chain (so duplicate/future-entry/etc validation
+	errors still raise the same way) and returns the resolved entries. Nothing is persisted -
+	real postings write to Stock Location Ledger via make_location_ledger_entries()."""
 	if isinstance(kwargs, dict):
 		kwargs = frappe._dict(kwargs)
 

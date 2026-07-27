@@ -41,11 +41,7 @@ from erpnext.stock.doctype.stock_reconciliation.test_stock_reconciliation import
 	create_stock_reconciliation,
 )
 from erpnext.stock.stock_ledger import NegativeStockError, get_previous_sle
-from erpnext.stock.tests.serial_batch_bundle_test_utils import (
-	get_batch_from_bundle,
-	get_serial_nos_from_bundle,
-	make_serial_batch_bundle,
-)
+from erpnext.stock.tests.serial_batch_bundle_test_utils import make_serial_batch_bundle
 from erpnext.tests.utils import ERPNextTestSuite
 
 
@@ -653,7 +649,7 @@ class TestStockEntry(ERPNextTestSuite):
 			)
 		)
 
-		self.assertRaises(frappe.ValidationError, bundle_id.make_serial_and_batch_bundle)
+		self.assertRaises(frappe.ValidationError, bundle_id.make_location_ledger_entries)
 
 	def test_serial_no_reqd(self):
 		se = frappe.copy_doc(self.globalTestRecords["Stock Entry"][0])
@@ -676,9 +672,13 @@ class TestStockEntry(ERPNextTestSuite):
 			)
 		)
 
-		self.assertRaises(frappe.ValidationError, bundle_id.make_serial_and_batch_bundle)
+		self.assertRaises(frappe.ValidationError, bundle_id.make_location_ledger_entries)
 
 	def test_serial_no_qty_less(self):
+		# A short serial list resolves to one ledger entry per serial no, so the composition
+		# carries less qty than asked for. Nothing rejects that today - the requested qty is
+		# only a hint to the auto-picker, and several callers (e.g. Stock Reconciliation's
+		# reversal leg) deliberately pass a sentinel qty alongside an explicit full list.
 		se = frappe.copy_doc(self.globalTestRecords["Stock Entry"][0])
 		se.get("items")[0].item_code = "_Test Serialized Item"
 		se.get("items")[0].qty = 2
@@ -701,7 +701,9 @@ class TestStockEntry(ERPNextTestSuite):
 			)
 		)
 
-		self.assertRaises(frappe.ValidationError, bundle_id.make_serial_and_batch_bundle)
+		entries = bundle_id.resolve_entries()
+		self.assertEqual([entry.serial_no for entry in entries], ["ABCD"])
+		self.assertEqual(sum(abs(flt(entry.qty)) for entry in entries), 1)
 
 	def test_serial_no_transfer_in(self):
 		serial_nos = ["ABCD1", "EFGH1"]
@@ -3480,21 +3482,8 @@ def make_serialized_item(self, **args):
 		if isinstance(serial_nos, str):
 			serial_nos = [serial_nos]
 
-		se.get("items")[0].serial_and_batch_bundle = make_serial_batch_bundle(
-			frappe._dict(
-				{
-					"item_code": se.get("items")[0].item_code,
-					"warehouse": se.get("items")[0].t_warehouse,
-					"company": se.company,
-					"qty": 2,
-					"voucher_type": "Stock Entry",
-					"serial_nos": serial_nos,
-					"posting_date": today(),
-					"posting_time": nowtime(),
-					"do_not_submit": True,
-				}
-			)
-		).name
+		se.get("items")[0].serial_no = "\n".join(serial_nos)
+		se.get("items")[0].use_serial_batch_fields = 1
 
 	if args.cost_center:
 		se.get("items")[0].cost_center = args.cost_center

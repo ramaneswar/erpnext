@@ -324,7 +324,7 @@ class StockEntry(StockController, SubcontractingInwardController):
 			self.fg_completed_qty = 0.0
 
 	def before_submit(self):
-		StockEntrySABB(self).make_serial_and_batch_bundle_for_outward()
+		StockEntrySABB(self).make_serial_batch_ledgers_for_outward()
 
 	def on_submit(self):
 		if self.purpose_cls and hasattr(self.purpose_cls, "on_submit"):
@@ -967,7 +967,7 @@ class StockEntry(StockController, SubcontractingInwardController):
 
 				sl_entries.append(sle)
 
-	def make_serial_and_batch_bundle_for_transfer(self):
+	def make_serial_batch_ledgers_for_transfer(self):
 		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
 			get_voucher_entries,
 			upsert_draft_ledger_entries,
@@ -1493,7 +1493,7 @@ def make_stock_in_entry(source_name: str, target_doc: str | dict | Document | No
 		target.set_missing_values()
 
 		if not frappe.get_single_value("Stock Settings", "use_serial_batch_fields"):
-			target.make_serial_and_batch_bundle_for_transfer()
+			target.make_serial_batch_ledgers_for_transfer()
 
 	def update_item(source_doc, target_doc, source_parent):
 		target_doc.t_warehouse = ""

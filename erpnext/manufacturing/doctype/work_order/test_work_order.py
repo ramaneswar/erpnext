@@ -4005,11 +4005,11 @@ class TestWorkOrder(ERPNextTestSuite):
 		self.assertEqual(stock_entry.items[0].valuation_rate, 200)
 
 		original_value = frappe.db.get_single_value(
-			"Stock Settings", "auto_create_serial_and_batch_bundle_for_outward"
+			"Stock Settings", "auto_create_serial_batch_entries_for_outward"
 		)
 		original_based_on = frappe.db.get_single_value("Stock Settings", "pick_serial_and_batch_based_on")
 
-		frappe.db.set_single_value("Stock Settings", "auto_create_serial_and_batch_bundle_for_outward", 1)
+		frappe.db.set_single_value("Stock Settings", "auto_create_serial_batch_entries_for_outward", 1)
 		frappe.db.set_single_value("Stock Settings", "pick_serial_and_batch_based_on", "Expiry")
 
 		stock_entry = frappe.get_doc(make_stock_entry(wo.name, "Manufacture", 5))
@@ -4023,7 +4023,7 @@ class TestWorkOrder(ERPNextTestSuite):
 		self.assertEqual(stock_entry.items[1].valuation_rate, 200)
 
 		frappe.db.set_single_value(
-			"Stock Settings", "auto_create_serial_and_batch_bundle_for_outward", original_value
+			"Stock Settings", "auto_create_serial_batch_entries_for_outward", original_value
 		)
 		frappe.db.set_single_value("Stock Settings", "pick_serial_and_batch_based_on", original_based_on)
 

@@ -226,8 +226,8 @@ def fill_shared_batch_for_serial_only_rows(item_code, rows):
 
 
 def merge_ledger_entries(voucher_type, voucher_no, voucher_detail_no, warehouse, entries, deleted, replace):
-	"""Applies the same add/update/delete semantics the grid UI expects, but against plain
-	Stock Location Ledger draft rows instead of a Serial and Batch Bundle's child table."""
+	"""Applies the same add/update/delete semantics the grid UI expects, against plain
+	Stock Location Ledger draft rows."""
 	existing = get_voucher_entries(
 		voucher_type,
 		voucher_no,

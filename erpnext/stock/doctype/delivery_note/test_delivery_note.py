@@ -197,7 +197,7 @@ class TestDeliveryNote(ERPNextTestSuite):
 			)
 		)
 
-		self.assertRaises(frappe.ValidationError, bundle_id.make_serial_and_batch_bundle)
+		self.assertRaises(frappe.ValidationError, bundle_id.make_location_ledger_entries)
 
 	def check_serial_no_values(self, serial_no, field_values):
 		serial_no = frappe.get_doc("Serial No", serial_no)
@@ -488,9 +488,7 @@ class TestDeliveryNote(ERPNextTestSuite):
 		self.assertEqual(return_dn.items[0].incoming_rate, 150)
 
 	def test_sales_return_against_serial_batch_bundle(self):
-		frappe.db.set_single_value(
-			"Stock Settings", "do_not_update_serial_batch_on_creation_of_auto_bundle", 1
-		)
+		frappe.db.set_single_value("Stock Settings", "do_not_update_serial_batch_on_auto_creation", 1)
 
 		batch_item = make_item(
 			"Test Sales Return Against Batch Item",
@@ -577,9 +575,7 @@ class TestDeliveryNote(ERPNextTestSuite):
 				for entry in entries:
 					self.assertEqual(abs(entry.qty), 2)
 
-		frappe.db.set_single_value(
-			"Stock Settings", "do_not_update_serial_batch_on_creation_of_auto_bundle", 0
-		)
+		frappe.db.set_single_value("Stock Settings", "do_not_update_serial_batch_on_auto_creation", 0)
 
 	def test_return_single_item_from_bundled_items(self):
 		company = frappe.db.get_value("Warehouse", "Stores - TCP1", "company")
@@ -1760,7 +1756,7 @@ class TestDeliveryNote(ERPNextTestSuite):
 		self.assertAlmostEqual(returned_dn.items[0].incoming_rate, 200.0)
 
 	def test_batch_with_non_stock_uom(self):
-		frappe.db.set_single_value("Stock Settings", "auto_create_serial_and_batch_bundle_for_outward", 1)
+		frappe.db.set_single_value("Stock Settings", "auto_create_serial_batch_entries_for_outward", 1)
 
 		item = make_item(
 			properties={
@@ -1792,7 +1788,7 @@ class TestDeliveryNote(ERPNextTestSuite):
 		)
 		self.assertEqual(abs(delivered_batch_qty), 5.0)
 
-		frappe.db.set_single_value("Stock Settings", "auto_create_serial_and_batch_bundle_for_outward", 0)
+		frappe.db.set_single_value("Stock Settings", "auto_create_serial_batch_entries_for_outward", 0)
 
 	def test_internal_transfer_for_non_stock_item(self):
 		from erpnext.selling.doctype.customer.test_customer import create_internal_customer
@@ -2534,7 +2530,7 @@ class TestDeliveryNote(ERPNextTestSuite):
 					self.assertEqual(d.incoming_rate, serial_no_valuation[d.serial_no])
 
 	def test_auto_set_serial_batch_for_draft_dn(self):
-		frappe.db.set_single_value("Stock Settings", "auto_create_serial_and_batch_bundle_for_outward", 1)
+		frappe.db.set_single_value("Stock Settings", "auto_create_serial_batch_entries_for_outward", 1)
 		frappe.db.set_single_value("Stock Settings", "pick_serial_and_batch_based_on", "FIFO")
 
 		batch_item = make_item(

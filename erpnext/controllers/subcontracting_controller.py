@@ -539,7 +539,7 @@ class SubcontractingController(StockController):
 		self.set(self.raw_material_table, [])
 		for item in self._doc_before_save.supplied_items:
 			if item.reference_name in self.__changed_name:
-				self.__remove_serial_and_batch_bundle(item)
+				self.__delete_serial_batch_ledgers(item)
 				continue
 
 			if item.reference_name not in self.__reference_name:
@@ -550,7 +550,7 @@ class SubcontractingController(StockController):
 
 			i += 1
 
-	def __remove_serial_and_batch_bundle(self, item):
+	def __delete_serial_batch_ledgers(self, item):
 		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import delete_draft_ledgers
 
 		delete_draft_ledgers("Subcontracting Receipt", self.name, item.name, self.supplier_warehouse)
@@ -621,7 +621,7 @@ class SubcontractingController(StockController):
 		if self.alternative_item_details.get(bom_item.rm_item_code):
 			bom_item.update(self.alternative_item_details[bom_item.rm_item_code])
 
-	def __set_serial_and_batch_bundle(self, item_row, rm_obj, qty):
+	def __set_serial_batch_ledgers(self, item_row, rm_obj, qty):
 		key = (rm_obj.rm_item_code, item_row.item_code, item_row.get(self.subcontract_data.order_field))
 		if not self.available_materials.get(key):
 			return
@@ -718,7 +718,7 @@ class SubcontractingController(StockController):
 
 		if self.doctype == "Subcontracting Receipt":
 			if not use_serial_batch_fields:
-				self.__set_serial_and_batch_bundle(item_row, rm_obj, rm_obj.consumed_qty)
+				self.__set_serial_batch_ledgers(item_row, rm_obj, rm_obj.consumed_qty)
 
 				self.set_rate_for_supplied_items(rm_obj, item_row)
 			elif self.backflush_based_on == "BOM":
@@ -961,7 +961,7 @@ class SubcontractingController(StockController):
 						)
 					] -= row.qty
 
-	def __modify_serial_and_batch_bundle(self):
+	def __modify_serial_batch_ledgers(self):
 		if self.is_new():
 			return
 
@@ -974,7 +974,7 @@ class SubcontractingController(StockController):
 
 			modified_row = self.__get_row_to_modify(item_row.name)
 			if modified_row:
-				self.__set_serial_and_batch_bundle(item_row, modified_row, modified_row.consumed_qty)
+				self.__set_serial_batch_ledgers(item_row, modified_row, modified_row.consumed_qty)
 
 	def __get_row_to_modify(self, name):
 		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import (
@@ -997,7 +997,7 @@ class SubcontractingController(StockController):
 		self.get_available_materials()
 		self.__remove_changed_rows()
 		self.__set_supplied_or_received_items()
-		self.__modify_serial_and_batch_bundle()
+		self.__modify_serial_batch_ledgers()
 
 	def __validate_batch_no(self, row, key):
 		if row.get("batch_no") and row.get("batch_no") not in self.__transferred_items.get(key).get(
