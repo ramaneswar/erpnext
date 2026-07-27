@@ -50,7 +50,13 @@ def make_stock_location_ledgers_from_sle(sle, allow_negative_stock=False):
 		)
 		return
 
-	if draft_ledgers_exist(sle):
+	# A Stock Reconciliation posts its reversal leg and its new-state leg as two SLEs sharing one
+	# voucher tuple, so each SLE must find, reconcile and promote only the leg matching its own
+	# direction - otherwise the first SLE promotes both and the second finds no drafts left and
+	# re-creates rows that already exist.
+	is_outward = 1 if flt(sle.get("actual_qty")) < 0 else 0
+
+	if draft_ledgers_exist(sle, is_outward):
 		reconcile_draft_ledgers(sle)
 		# validate_ledger_promotion already ran earlier, from post_process() during sle.submit(),
 		# before set_warehouse_and_status_in_serial_nos had a chance to flip serial statuses -
@@ -62,6 +68,7 @@ def make_stock_location_ledgers_from_sle(sle, allow_negative_stock=False):
 			sle.get("warehouse"),
 			sle.get("item_code"),
 			allow_negative_stock=allow_negative_stock,
+			is_outward=is_outward,
 		)
 	else:
 		create_stock_location_ledgers(sle, allow_negative_stock=allow_negative_stock)
@@ -98,22 +105,21 @@ def validate_ledger_promotion(sle):
 	creation.check_future_entries_exists(resolved_entries)
 
 
-def draft_ledgers_exist(sle):
+def draft_ledgers_exist(sle, is_outward=None):
 	# A packed voucher can have multiple items sharing the same voucher_detail_no/warehouse
 	# (the parent row's identifier), so item_code must discriminate here too.
-	return bool(
-		frappe.db.exists(
-			"Stock Location Ledger",
-			{
-				"voucher_type": sle.get("voucher_type"),
-				"voucher_no": sle.get("voucher_no"),
-				"voucher_detail_no": sle.get("voucher_detail_no"),
-				"warehouse": sle.get("warehouse"),
-				"item_code": sle.get("item_code"),
-				"docstatus": 0,
-			},
-		)
-	)
+	filters = {
+		"voucher_type": sle.get("voucher_type"),
+		"voucher_no": sle.get("voucher_no"),
+		"voucher_detail_no": sle.get("voucher_detail_no"),
+		"warehouse": sle.get("warehouse"),
+		"item_code": sle.get("item_code"),
+		"docstatus": 0,
+	}
+	if is_outward is not None:
+		filters["is_outward"] = cint(is_outward)
+
+	return bool(frappe.db.exists("Stock Location Ledger", filters))
 
 
 def drop_stale_ledgers(names):
@@ -831,12 +837,14 @@ def get_draft_ledger_entries(sle):
 	legacy serial_no/batch_no field on the sle itself - the source for SLL-native creation paths
 	(upsert_draft_ledger_entries), which never populate either. Reused by reconcile_draft_ledgers
 	so those drafts get matched/promoted through the normal flow instead of being deleted as
-	unmatched."""
+	unmatched. Scoped to the direction of this SLE, since a Stock Reconciliation keeps both legs
+	alive under one voucher tuple and each leg is posted by its own SLE."""
 	return get_voucher_entries(
 		sle.get("voucher_type"),
 		sle.get("voucher_no"),
 		sle.get("voucher_detail_no"),
 		sle.get("warehouse"),
+		is_outward=1 if flt(sle.get("actual_qty")) < 0 else 0,
 		fields=[
 			"name",
 			"idx",
@@ -902,6 +910,7 @@ def submit_stock_location_ledgers(
 	warehouse=None,
 	item_code=None,
 	allow_negative_stock=False,
+	is_outward=None,
 ):
 	_set_docstatus(
 		voucher_type,
@@ -911,6 +920,7 @@ def submit_stock_location_ledgers(
 		voucher_detail_no=voucher_detail_no,
 		warehouse=warehouse,
 		item_code=item_code,
+		is_outward=is_outward,
 	)
 	keys = repost_qty_after_transaction_for_voucher(
 		voucher_type, voucher_no, voucher_detail_no, warehouse, item_code
@@ -932,6 +942,7 @@ def _set_docstatus(
 	voucher_detail_no=None,
 	warehouse=None,
 	item_code=None,
+	is_outward=None,
 ):
 	table = frappe.qb.DocType("Stock Location Ledger")
 	query = (
@@ -952,6 +963,8 @@ def _set_docstatus(
 		query = query.where(table.warehouse == warehouse)
 	if item_code:
 		query = query.where(table.item_code == item_code)
+	if is_outward is not None:
+		query = query.where(table.is_outward == cint(is_outward))
 
 	query.run()
 

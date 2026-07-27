@@ -130,6 +130,12 @@ class SerialBatchBundleService:
 					"do_not_submit": True if not via_landed_cost_voucher else False,
 				}
 
+				if self.doc.doctype == "Stock Reconciliation":
+					# The reversal leg shares this voucher tuple and is written separately by
+					# make_bundle_for_current_qty - scope the refresh to the new-state leg so it
+					# isn't wiped along with it.
+					bundle_details["ledger_is_outward"] = 0
+
 				if self.doc.is_internal_transfer() and row.get("from_warehouse") and not self.doc.is_return:
 					self.update_bundle_details(bundle_details, table_name, row)
 					bundle_details["type_of_transaction"] = "Outward"

@@ -473,7 +473,11 @@ class StockReconciliation(StockController):
 					continue
 
 				item.qty = sum(abs(flt(e.qty)) for e in current_entries)
-				item.valuation_rate = self.get_weighted_avg_rate(current_entries)
+				if not item.valuation_rate:
+					# Only a default - set_current_serial_batch_ledgers already falls back to the
+					# current rate, so overwriting here would discard the rate the reconciliation
+					# is being made to apply.
+					item.valuation_rate = self.get_weighted_avg_rate(current_entries)
 
 				upsert_draft_ledger_entries(
 					[

@@ -346,7 +346,12 @@ class SerialBatchBundle:
 		if not serial_nos:
 			return
 
-		if self.sle.voucher_type == "Stock Reconciliation" and self.sle.actual_qty > 0:
+		if self.sle.voucher_type == "Stock Reconciliation" and (
+			self.sle.actual_qty > 0 or self.sle.is_cancelled
+		):
+			# On cancellation a reconciliation reverses both its legs, so the direction of either
+			# reversing entry says nothing about where the serial ends up - the status has to be
+			# re-derived from the ledger rows that survive the cancellation.
 			self.update_serial_no_status_for_stock_reco(serial_nos)
 			return
 
@@ -434,6 +439,20 @@ class SerialBatchBundle:
 			sle = query.run(as_dict=1)
 			if sle:
 				self.update_serial_no_status_warehouse(sle[0], serial_no)
+			elif self.sle.is_cancelled:
+				# Nothing left anywhere for this serial no once the reconciliation is reversed -
+				# an opening reconciliation being cancelled, say - so it cannot keep pointing at
+				# the warehouse that reconciliation put it in.
+				reversal = frappe._dict(
+					{
+						"warehouse": self.sle.warehouse,
+						"actual_qty": -1,
+						"voucher_type": self.sle.voucher_type,
+						"voucher_no": self.sle.voucher_no,
+						"is_cancelled": 1,
+					}
+				)
+				self.update_serial_no_status_warehouse(reversal, serial_no)
 
 	def set_batch_no_in_serial_nos(self):
 		from erpnext.stock.doctype.stock_location_ledger.stock_location_ledger import get_voucher_entries
@@ -1887,7 +1906,14 @@ class SerialBatchCreation:
 			}
 		)
 
-		if self.get("returned_against") or self.voucher_type == "Stock Reconciliation":
+		if self.voucher_type == "Stock Reconciliation":
+			# Reconciling a serial no that is already in stock is the normal case - its reversal
+			# leg takes the serial out at the same instant this leg puts it back. Only this row's
+			# own new-state entries are excluded, so the reversal still counts and a serial the
+			# reconciliation does not remove is still reported as a duplicate.
+			kwargs["ignore_voucher_detail_no"] = self.get("voucher_detail_no")
+			kwargs["ignore_is_outward"] = 0
+		elif self.get("returned_against"):
 			kwargs["ignore_voucher_detail_no"] = self.get("voucher_detail_no")
 
 		available_serial_nos = get_available_serial_nos(kwargs)
@@ -2817,7 +2843,12 @@ def get_serial_nos_based_on_posting_date(kwargs, ignore_serial_nos):
 		query = query.where(sll.serial_no.isin(serial_nos if isinstance(serial_nos, list) else [serial_nos]))
 
 	if kwargs.ignore_voucher_detail_no:
-		query = query.where(sll.voucher_detail_no != kwargs.ignore_voucher_detail_no)
+		condition = sll.voucher_detail_no != kwargs.ignore_voucher_detail_no
+		if kwargs.get("ignore_is_outward") is not None:
+			# Ignore only one leg of that row - a Stock Reconciliation keeps its reversal and
+			# new-state entries under the same voucher_detail_no.
+			condition = condition | (sll.is_outward != cint(kwargs.ignore_is_outward))
+		query = query.where(condition)
 	elif kwargs.voucher_no:
 		query = query.where(sll.voucher_no != kwargs.voucher_no)
 
