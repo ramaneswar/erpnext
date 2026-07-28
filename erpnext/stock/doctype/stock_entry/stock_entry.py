@@ -1320,7 +1320,12 @@ class StockEntry(StockController):
 		"""
 		# Set rate for outgoing items
 		outgoing_items_cost = self.set_rate_for_outgoing_items(reset_outgoing_rate, raise_error_if_no_rate)
+<<<<<<< HEAD
 		finished_item_qty = sum(d.transfer_qty for d in self.items if d.is_finished_item)
+=======
+		raise_error_if_no_rate = raise_error_if_no_rate and not self.is_new()
+		has_consumption_basis = self.has_consumption_basis()
+>>>>>>> 73224d3650 (fix(stock): keep manufactured item rate at zero when inputs are free  (#57334))
 
 		items = []
 		# Set basic rate for incoming items
@@ -1332,6 +1337,7 @@ class StockEntry(StockController):
 				d.basic_rate = 0.0
 				items.append(d.item_code)
 
+<<<<<<< HEAD
 			elif d.is_finished_item:
 				if self.purpose == "Manufacture":
 					d.basic_rate = self.get_basic_rate_for_manufactured_item(
@@ -1339,11 +1345,22 @@ class StockEntry(StockController):
 					)
 				elif self.purpose == "Repack":
 					d.basic_rate = self.get_basic_rate_for_repacked_items(d.transfer_qty, outgoing_items_cost)
+=======
+			self._set_incoming_item_rate(
+				d,
+				outgoing_items_cost,
+				raise_error_if_no_rate,
+				zero_valuation_items,
+				bom_cost_allocation_per,
+				has_consumption_basis,
+			)
+>>>>>>> 73224d3650 (fix(stock): keep manufactured item rate at zero when inputs are free  (#57334))
 
 			if not d.basic_rate and not d.allow_zero_valuation_rate:
 				if self.is_new():
 					raise_error_if_no_rate = False
 
+<<<<<<< HEAD
 				d.basic_rate = get_valuation_rate(
 					d.item_code,
 					d.t_warehouse,
@@ -1356,13 +1373,82 @@ class StockEntry(StockController):
 					batch_no=d.batch_no,
 					serial_and_batch_bundle=d.serial_and_batch_bundle,
 				)
+=======
+	def has_consumption_basis(self) -> bool:
+		"""Whether the cost of the consumed items is known, even when that cost is zero."""
+		if any(d.s_warehouse for d in self.get("items")):
+			return True
+
+		settings = frappe.get_single("Manufacturing Settings")
+		if settings.material_consumption and settings.get_rm_cost_from_consumption_entry and self.work_order:
+			return bool(self.get_consumption_entries())
+
+		return False
+
+	def get_consumption_entries(self) -> list[str]:
+		# Cached: queried in both has_consumption_basis() and _get_rm_cost_for_manufacture()
+		if getattr(self, "_consumption_entries", None) is None:
+			self._consumption_entries = frappe.get_all(
+				"Stock Entry",
+				filters={
+					"docstatus": 1,
+					"work_order": self.work_order,
+					"purpose": "Material Consumption for Manufacture",
+				},
+				pluck="name",
+			)
+		return self._consumption_entries
+
+	def _set_incoming_item_rate(
+		self,
+		d,
+		outgoing_items_cost,
+		raise_error_if_no_rate,
+		zero_valuation_items,
+		bom_cost_allocation_per=None,
+		has_consumption_basis=False,
+	):
+		rate_derived_from_consumption = False
+
+		if d.allow_zero_valuation_rate and d.basic_rate and self.purpose != "Receive from Customer":
+			d.basic_rate = 0.0
+			zero_valuation_items.append(d.item_code)
+		elif d.is_finished_item:
+			if self.purpose == "Manufacture":
+				d.basic_rate = self.get_basic_rate_for_manufactured_item(
+					d.transfer_qty, outgoing_items_cost, has_consumption_basis
+				)
+				rate_derived_from_consumption = has_consumption_basis
+			elif self.purpose == "Repack":
+				d.basic_rate = self.get_basic_rate_for_repacked_items(d.transfer_qty, outgoing_items_cost)
+				# Repack rate comes from consumed source-warehouse rows, not consumption entries
+				rate_derived_from_consumption = any(item.s_warehouse for item in self.get("items"))
+>>>>>>> 73224d3650 (fix(stock): keep manufactured item rate at zero when inputs are free  (#57334))
 
 			# do not round off basic rate to avoid precision loss
 			d.basic_rate = flt(d.basic_rate)
 			d.basic_amount = flt(flt(d.transfer_qty) * flt(d.basic_rate), d.precision("basic_amount"))
 
+<<<<<<< HEAD
 		if items:
 			message = ""
+=======
+		# A rate of zero derived from the consumed items is their actual cost, not a missing
+		# rate. Falling back to the item's valuation here would value free inputs as output.
+		if not d.basic_rate and not d.allow_zero_valuation_rate and not rate_derived_from_consumption:
+			d.basic_rate = get_valuation_rate(
+				d.item_code,
+				d.t_warehouse,
+				self.doctype,
+				self.name,
+				d.allow_zero_valuation_rate,
+				currency=erpnext.get_company_currency(self.company),
+				company=self.company,
+				raise_error_if_no_rate=raise_error_if_no_rate,
+				batch_no=d.batch_no,
+				serial_and_batch_bundle=d.serial_and_batch_bundle,
+			)
+>>>>>>> 73224d3650 (fix(stock): keep manufactured item rate at zero when inputs are free  (#57334))
 
 			if len(items) > 1:
 				message = _(
@@ -1428,11 +1514,14 @@ class StockEntry(StockController):
 				)
 				return flt(outgoing_items_cost / total_fg_qty)
 
-	def get_basic_rate_for_manufactured_item(self, finished_item_qty, outgoing_items_cost=0) -> float:
+	def get_basic_rate_for_manufactured_item(
+		self, finished_item_qty, outgoing_items_cost=0, has_consumption_basis=False
+	) -> float:
 		settings = frappe.get_single("Manufacturing Settings")
 		scrap_items_cost = sum([flt(d.basic_amount) for d in self.get("items") if d.is_scrap_item])
 
 		if settings.material_consumption:
+<<<<<<< HEAD
 			if settings.get_rm_cost_from_consumption_entry and self.work_order:
 				# Validate only if Material Consumption Entry exists for the Work Order.
 				if frappe.db.exists(
@@ -1495,6 +1584,77 @@ class StockEntry(StockController):
 
 		return flt((outgoing_items_cost - scrap_items_cost) / finished_item_qty)
 
+=======
+			outgoing_items_cost = self._get_rm_cost_for_manufacture(
+				settings, finished_item_qty, outgoing_items_cost, has_consumption_basis
+			)
+
+		return flt((outgoing_items_cost - scrap_items_cost) / finished_item_qty)
+
+	def _get_rm_cost_for_manufacture(
+		self, settings, finished_item_qty, outgoing_items_cost, has_consumption_basis=False
+	):
+		if settings.get_rm_cost_from_consumption_entry and self.work_order:
+			if self.get_consumption_entries():
+				self._validate_no_raw_materials_in_manufacture_entry(settings)
+				self._validate_single_manufacture_entry()
+				return self._fetch_consumption_entry_cost()
+		# Estimate from the BOM only when nothing was consumed. A consumed cost of zero is a
+		# real cost, so substituting BOM rates would value free inputs as output.
+		elif not outgoing_items_cost and not has_consumption_basis:
+			bom_items = self.get_bom_raw_materials(finished_item_qty)
+			outgoing_items_cost = sum([flt(row.qty) * flt(row.rate) for row in bom_items.values()])
+
+		return outgoing_items_cost
+
+	def _validate_no_raw_materials_in_manufacture_entry(self, settings):
+		for item in self.items:
+			if not item.is_finished_item and not item.secondary_item_type and not item.is_legacy_scrap_item:
+				label = frappe.get_meta(settings.doctype).get_label("get_rm_cost_from_consumption_entry")
+				frappe.throw(
+					_(
+						"Row {0}: As {1} is enabled, raw materials cannot be added to {2} entry. Use {3} entry to consume raw materials."
+					).format(
+						item.idx,
+						frappe.bold(label),
+						frappe.bold(_("Manufacture")),
+						frappe.bold(_("Material Consumption for Manufacture")),
+					)
+				)
+
+	def _validate_single_manufacture_entry(self):
+		if frappe.db.exists(
+			"Stock Entry",
+			{
+				"docstatus": 1,
+				"work_order": self.work_order,
+				"purpose": "Manufacture",
+				"name": ("!=", self.name),
+			},
+		):
+			frappe.throw(
+				_("Only one {0} entry can be created against the Work Order {1}").format(
+					frappe.bold(_("Manufacture")), frappe.bold(self.work_order)
+				)
+			)
+
+	def _fetch_consumption_entry_cost(self):
+		SE = frappe.qb.DocType("Stock Entry")
+		SE_ITEM = frappe.qb.DocType("Stock Entry Detail")
+
+		return (
+			frappe.qb.from_(SE)
+			.left_join(SE_ITEM)
+			.on(SE.name == SE_ITEM.parent)
+			.select(Sum(SE_ITEM.valuation_rate * SE_ITEM.transfer_qty))
+			.where(
+				(SE.docstatus == 1)
+				& (SE.work_order == self.work_order)
+				& (SE.purpose == "Material Consumption for Manufacture")
+			)
+		).run()[0][0] or 0
+
+>>>>>>> 73224d3650 (fix(stock): keep manufactured item rate at zero when inputs are free  (#57334))
 	def distribute_additional_costs(self):
 		# If no incoming items, set additional costs blank
 		if not any(d.item_code for d in self.items if d.t_warehouse):
