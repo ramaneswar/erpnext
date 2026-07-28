@@ -1490,3 +1490,36 @@ class TestAccountsReceivable(ERPNextTestSuite, AccountsTestMixin):
 		self.assertIn(original_customer, parties)
 		self.assertNotIn(second_customer, parties)
 		self.assertEqual(allowed_invoice.customer, original_customer)
+
+	def test_receivable_filtered_by_invoice_sales_partner(self):
+		frappe.set_user("Administrator")
+		partner = "_Test AR Sales Partner"
+		if not frappe.db.exists("Sales Partner", partner):
+			frappe.get_doc(
+				{
+					"doctype": "Sales Partner",
+					"partner_name": partner,
+					"commission_rate": 0,
+					"territory": "All Territories",
+				}
+			).insert()
+
+		si = self.create_sales_invoice(no_payment_schedule=True, do_not_submit=True)
+		si.sales_partner = partner
+		si.save()
+		si.submit()
+
+		other_si = self.create_sales_invoice(no_payment_schedule=True)
+
+		filters = {
+			"company": self.company,
+			"party_type": "Customer",
+			"report_date": today(),
+			"range": "30, 60, 90, 120",
+			"sales_partner": partner,
+		}
+
+		report = execute(filters)
+		invoices = {row.voucher_no for row in report[1]}
+		self.assertIn(si.name, invoices)
+		self.assertNotIn(other_si.name, invoices)
