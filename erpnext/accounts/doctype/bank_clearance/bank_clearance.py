@@ -95,6 +95,13 @@ class BankClearance(Document):
 		invalid_document = []
 		invalid_cheque_date = []
 		entries_to_update = []
+		no_change_entries = []
+
+		def normalize_clearance_date(date_value):
+			"""Normalize clearance date - treat None, empty string, and '0000-00-00' as None"""
+			if date_value in (None, "", "0000-00-00"):
+				return None
+			return getdate(date_value)
 
 		def validate_entry(d):
 			is_valid = True
@@ -102,7 +109,10 @@ class BankClearance(Document):
 				invalid_document.append(str(d.idx))
 				is_valid = False
 
-			if d.clearance_date and d.cheque_date and getdate(d.clearance_date) < getdate(d.cheque_date):
+			clearance_date = normalize_clearance_date(d.clearance_date)
+			cheque_date = normalize_clearance_date(d.cheque_date)
+
+			if clearance_date and cheque_date and clearance_date < cheque_date:
 				invalid_cheque_date.append(str(d.idx))
 				is_valid = False
 
@@ -137,16 +147,36 @@ class BankClearance(Document):
 
 		for d in entries_to_update:
 			if d.payment_document == "Sales Invoice":
-				old_clearance_date = frappe.db.get_value(
+				# Get ALL matching payment rows, not just the first one
+				existing_payments = frappe.db.get_all(
 					"Sales Invoice Payment",
-					{
+					filters={
 						"parent": d.payment_entry,
 						"account": self.account,
 						"amount": [">", 0],
 					},
-					"clearance_date",
+					fields=["clearance_date"],
+					pluck="clearance_date",
 				)
-				if d.clearance_date or old_clearance_date:
+
+				# Normalize the target date
+				target_date = normalize_clearance_date(d.clearance_date)
+
+				# Check if ALL existing rows already have the target date
+				all_rows_match = all(
+					normalize_clearance_date(old_date) == target_date for old_date in existing_payments
+				)
+
+				if not all_rows_match:
+					# At least one row needs updating
+					normalized_dates = [normalize_clearance_date(d) for d in existing_payments]
+					unique_old_dates = list(set(normalized_dates))
+					if len(unique_old_dates) > 1:
+						date_strs = [str(d) if d else "None" for d in sorted(unique_old_dates, key=lambda x: (x is None, x))]
+						old_clearance_date = f"multiple dates ({', '.join(date_strs)})"
+					else:
+						old_clearance_date = unique_old_dates[0] if unique_old_dates else None
+
 					frappe.db.set_value(
 						"Sales Invoice Payment",
 						{"parent": d.payment_entry, "account": self.get("account"), "amount": [">", 0]},
@@ -160,12 +190,20 @@ class BankClearance(Document):
 							old_clearance_date, d.clearance_date
 						),
 					)
+				else:
+					no_change_entries.append(d.payment_entry)
 
 			else:
 				payment_entry = frappe.get_lazy_doc(d.payment_document, d.payment_entry)
-				old_clearance_date = payment_entry.clearance_date
 
-				if d.clearance_date or old_clearance_date:
+				# Normalize dates for comparison
+				old_date = normalize_clearance_date(payment_entry.clearance_date)
+				target_date = normalize_clearance_date(d.clearance_date)
+
+				if old_date != target_date:
+					# Dates are different - proceed with update
+					old_clearance_date = payment_entry.clearance_date
+
 					# using db_set to trigger notification
 					payment_entry.db_set("clearance_date", d.clearance_date)
 
@@ -175,9 +213,18 @@ class BankClearance(Document):
 							old_clearance_date, d.clearance_date
 						),
 					)
+				else:
+					no_change_entries.append(d.payment_entry)
 
 		self.get_payment_entries()
-		msgprint(_("Clearance Date updated"))
+
+		if no_change_entries:
+			if len(no_change_entries) == len(entries_to_update):
+				msgprint(_("No changes made. Clearance date already set to the specified date."))
+			else:
+				msgprint(_("Clearance Date updated. Some entries were already set to the specified date."))
+		else:
+			msgprint(_("Clearance Date updated"))
 
 
 def get_payment_entries_for_bank_clearance(
