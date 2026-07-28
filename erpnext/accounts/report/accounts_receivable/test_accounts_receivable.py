@@ -1509,6 +1509,8 @@ class TestAccountsReceivable(ERPNextTestSuite, AccountsTestMixin):
 		si.save()
 		si.submit()
 
+		other_si = self.create_sales_invoice(no_payment_schedule=True)
+
 		filters = {
 			"company": self.company,
 			"party_type": "Customer",
@@ -1520,3 +1522,4 @@ class TestAccountsReceivable(ERPNextTestSuite, AccountsTestMixin):
 		report = execute(filters)
 		invoices = {row.voucher_no for row in report[1]}
 		self.assertIn(si.name, invoices)
+		self.assertNotIn(other_si.name, invoices)
