@@ -69,6 +69,36 @@ frappe.ui.form.on("Company", {
 				},
 			};
 		});
+<<<<<<< HEAD
+=======
+
+		["default_wip_warehouse", "default_fg_warehouse", "default_scrap_warehouse"].forEach((fieldname) => {
+			frm.set_query(fieldname, function (doc) {
+				return {
+					filters: {
+						company: doc.name,
+						is_group: 0,
+					},
+				};
+			});
+		});
+
+		frm.set_query("default_letter_head", function () {
+			return {
+				filters: {
+					letter_head_for: "DocType",
+				},
+			};
+		});
+
+		frm.set_query("default_letter_head_report", function () {
+			return {
+				filters: {
+					letter_head_for: "Report",
+				},
+			};
+		});
+>>>>>>> 632113c309 (fix(setup): scope manufacturing warehouse filters to company)
 	},
 
 	company_name: function (frm) {
