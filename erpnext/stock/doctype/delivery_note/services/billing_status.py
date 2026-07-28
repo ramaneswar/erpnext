@@ -132,3 +132,73 @@ def update_billed_amount_based_on_so(so_detail: str, update_modified: bool = Tru
 		updated_dn.append(dnd.parent)
 
 	return updated_dn
+
+
+def get_invoiced_qty_based_on_so(so_detail: str) -> dict[str, float]:
+	"""Invoiced qty per Delivery Note Item, distributed FIFO like the amount side."""
+	si = frappe.qb.DocType("Sales Invoice").as_("si")
+	si_item = frappe.qb.DocType("Sales Invoice Item").as_("si_item")
+
+	billed_qty_against_so = (
+		frappe.qb.from_(si_item)
+		.join(si)
+		.on(si.name == si_item.parent)
+		.select(Sum(si_item.qty))
+		.where(
+			(si_item.so_detail == so_detail)
+			& ((si_item.dn_detail.isnull()) | (si_item.dn_detail == ""))
+			& (si_item.docstatus == 1)
+			& (si.update_stock == 0)
+		)
+		.run()
+	)
+	billed_qty_against_so = billed_qty_against_so and billed_qty_against_so[0][0] or 0
+
+	dn = frappe.qb.DocType("Delivery Note").as_("dn")
+	dn_item = frappe.qb.DocType("Delivery Note Item").as_("dn_item")
+
+	dn_details = (
+		frappe.qb.from_(dn)
+		.from_(dn_item)
+		.select(dn_item.name, dn_item.qty, dn_item.returned_qty, dn_item.si_detail)
+		.where(
+			(dn.name == dn_item.parent)
+			& (dn_item.so_detail == so_detail)
+			& (dn.docstatus == 1)
+			& (dn.is_return == 0)
+		)
+		.orderby(dn.posting_date, dn.posting_time, dn.name)
+		.run(as_dict=True)
+	)
+
+	qty_map = {}
+	for dnd in dn_details:
+		# Cap FIFO capacity at net delivered qty so returns free qty for later DNs
+		net_qty = flt(dnd.qty) - flt(dnd.returned_qty)
+
+		# If delivered against Sales Invoice
+		if dnd.si_detail:
+			billed_qty_against_dn = net_qty
+			billed_qty_against_so -= billed_qty_against_dn
+		else:
+			# Get billed qty directly against Delivery Note
+			billed_qty_against_dn = frappe.get_all(
+				"Sales Invoice Item",
+				filters={"dn_detail": dnd.name, "docstatus": 1},
+				fields=[{"SUM": "qty", "as": "qty"}],
+			)
+			billed_qty_against_dn = billed_qty_against_dn[0].qty or 0 if billed_qty_against_dn else 0
+
+		# Distribute qty billed directly against SO between DNs based on FIFO
+		if billed_qty_against_so and billed_qty_against_dn < net_qty:
+			pending_to_bill = net_qty - billed_qty_against_dn
+			if pending_to_bill <= billed_qty_against_so:
+				billed_qty_against_dn += pending_to_bill
+				billed_qty_against_so -= pending_to_bill
+			else:
+				billed_qty_against_dn += billed_qty_against_so
+				billed_qty_against_so = 0
+
+		qty_map[dnd.name] = flt(billed_qty_against_dn)
+
+	return qty_map
