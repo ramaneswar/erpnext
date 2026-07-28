@@ -561,6 +561,9 @@ def get_consumed_stock_item_details(ctx: ItemDetailsCtx):
 	out.cost_center = get_default_cost_center(ctx, item_defaults, item_group_defaults, brand_defaults)
 
 	if ctx.item_code and out.warehouse:
+		frappe.has_permission("Item", doc=ctx.item_code, throw=True)
+		frappe.has_permission("Warehouse", doc=out.warehouse, throw=True)
+		frappe.has_permission("Stock Ledger Entry", throw=True)
 		incoming_rate_args = frappe._dict(
 			{
 				"item_code": ctx.item_code,
@@ -589,6 +592,9 @@ def get_consumed_stock_item_details(ctx: ItemDetailsCtx):
 def get_warehouse_details(ctx: ItemDetailsCtx) -> frappe._dict:
 	out = frappe._dict()
 	if ctx.warehouse and ctx.item_code:
+		frappe.has_permission("Item", doc=ctx.item_code, throw=True)
+		frappe.has_permission("Warehouse", doc=ctx.warehouse, throw=True)
+		frappe.has_permission("Stock Ledger Entry", throw=True)
 		out = frappe._dict(
 			{
 				"actual_qty": get_previous_sle(ctx).get("qty_after_transaction") or 0,
