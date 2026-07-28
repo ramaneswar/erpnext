@@ -10,6 +10,27 @@ frappe.query_reports["Trial Balance"] = {
 			options: "Company",
 			default: frappe.defaults.get_user_default("Company"),
 			reqd: 1,
+			on_change: function (query_report) {
+				var company = query_report.get_values().company;
+				if (!company) {
+					return;
+				}
+				// Update the Fiscal Year to the one applicable for the selected
+				// company, since companies can be on different fiscal years.
+				var fy = erpnext.utils.get_fiscal_year(
+					frappe.datetime.get_today(),
+					true,
+					false,
+					company
+				);
+				if (fy) {
+					frappe.query_report.set_filter_value({
+						fiscal_year: fy[0],
+						from_date: fy[1],
+						to_date: fy[2],
+					});
+				}
+			},
 		},
 		{
 			fieldname: "fiscal_year",
