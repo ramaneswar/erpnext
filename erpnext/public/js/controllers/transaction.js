@@ -580,7 +580,7 @@ erpnext.TransactionController = class TransactionController extends erpnext.taxe
 						},
 						{
 							fieldtype: "Currency",
-							fieldname: "payment_amount",
+							fieldname: "outstanding",
 							label: __("Amount"),
 							options: "currency",
 							in_list_view: 1,
